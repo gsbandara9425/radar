@@ -149,7 +149,7 @@ const DEFAULTS = {
   notify: true, alertScore: 75,
   leverage: 5, riskPct: 1, maxMarginPct: 25, tpR: 2, slAtr: 1.2, maxSlipPct: 0.5,
   testnet: false, widgetN: 12, mode: 'trend', flow: true, btDays: 7, btCoins: 10, btMinScore: 60,
-  exGate: true, exBinance: true, exMexc: true, exBitget: true, btEx: 'gate'
+  exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
 };
 const LIMITS = {
   topN: [5, 80], minVolM: [0, 2000], refreshSec: [20, 900], minScore: [0, 100], alertScore: [30, 100],
@@ -2127,7 +2127,8 @@ function pageScript() {
   function onMsg(m) {
     switch (m.t) {
       case 'init':
-        st.S = m.S || {}; st.L = m.L || {}; st.v = m.v || ''; st.web = !!m.web; st.keys = !!m.hasKeys; st.hint = m.keyHint || ''; st.test = !!m.testnet;
+        st.S = m.S || {}; st.L = m.L || {}; st.v = m.v || ''; st.web = !!m.web; st.keys = !!m.hasKeys;
+      if (st.web) { const f = $('.foot'); if (f) f.innerHTML = f.innerHTML.replace('Orders from this app go to Gate only.', 'This version is analysis only.'); } st.hint = m.keyHint || ''; st.test = !!m.testnet;
         if (st.first) {
           st.first = false; st.strat = st.S.mode === 'sweep' ? 'sweep' : 'trend';
           st.btCfg = { ex: st.S.btEx || 'gate', days: Number(st.S.btDays) || 7, coins: Number(st.S.btCoins) || 10, min: Number(st.S.btMinScore) || 60 };
@@ -2559,10 +2560,10 @@ function pageScript() {
       const s = exStat(x), on = !!st.S[XK[x]];
       const stat = !on ? 'Off' : !s ? (st.scanning ? 'Scanning…' : 'Waiting for the next scan') : s.err ? '<span class="dn">' + esc(s.err) + '</span>'
         : '<span class="up">●</span> ' + Number(s.coins) + ' coins · ' + (Number(s.ms || 0) / 1000).toFixed(1) + ' s';
-      return '<label class="xrow"><div><b>' + XN[x] + '</b><small>' + (x === 'gate' ? 'analysis + trading' : 'analysis') + '</small><div class="s">' + stat + '</div></div>' +
+      return '<label class="xrow"><div><b>' + XN[x] + '</b><small>' + (x === 'gate' ? 'analysis + trading' : st.web && x === 'mexc' ? 'MEXC blocks web browsers (CORS); works in the Scriptable version' : 'analysis') + '</small><div class="s">' + stat + '</div></div>' +
         '<span class="sw"><input type="checkbox" data-ext="' + x + '"' + (on ? ' checked' : '') + ' aria-label="Scan ' + XN[x] + '"><i></i></span></label>';
     };
-    openModal('<h3>Exchanges</h3><p class="fine" style="margin-top:0">Every exchange you turn on is scanned at the same time with the same strategy and settings. Orders from this app always go to Gate.</p>' +
+    openModal('<h3>Exchanges</h3><p class="fine" style="margin-top:0">Every exchange you turn on is scanned at the same time with the same strategy and settings. ' + (st.web ? 'This version is analysis only.' : 'Orders from this app always go to Gate.') + '</p>' +
       EXO.map(row).join('') + '<div id="exerr"></div><p class="fine">More exchanges mean a longer first scan and more mobile data.</p>' +
       '<div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="exsave" style="background:var(--acc)">Save &amp; scan</button></div>', 'ex');
   }
