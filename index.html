@@ -11,15 +11,31 @@
 <script>(function(){function show(m){var b=document.getElementById("boot");if(b&&!window.__booted){b.style.whiteSpace="pre-wrap";b.style.color="#f2485a";b.textContent="Gate Radar could not start. Send this text to Claude:\n"+m;}}window.addEventListener("error",function(e){show(String(e.message||e)+" @"+(e.lineno||0)+":"+(e.colno||0));});window.addEventListener("unhandledrejection",function(e){show("promise: "+(e.reason&&e.reason.message||e.reason));});})();</script>
 <script>(async function(){
 // Safari / Home Screen build: a tiny implementation of the Scriptable APIs that Gate Radar uses,
-// so the same code runs inside a normal web page. Trading is not available here (no API key in the browser).
+// so the same code runs inside a normal web page. Exchange keys are kept in memory (optional remember); real orders are never sent from the browser.
 const __GR_WEB__ = true;
 const config = { runsInWidget: false, widgetFamily: null };
 const Script = { name: () => 'Gate Radar', complete() {}, setWidget() {} };
 const Safari = { open(u) { try { window.open(u, '_blank', 'noopener'); } catch (e) { location.href = u; } } };
-const Keychain = {
-  contains() { return false; }, get() { return null; }, remove() {},
-  set() { throw new Error('Trading is not available in the Safari version'); }
-};
+// Keys stay in memory unless the user opts in to "remember" (then localStorage, one key per entry).
+const Keychain = (() => {
+  const mem = {}, P = 'grkc:';
+  let rem = false;
+  try { rem = localStorage.getItem('grkc_remember') === '1'; } catch (e) { rem = false; }
+  const ls = (f) => { try { return f(); } catch (e) { return null; } };
+  return {
+    contains(k) { return k in mem || (rem && ls(() => localStorage.getItem(P + k)) !== null); },
+    get(k) { if (k in mem) return mem[k]; const v = rem ? ls(() => localStorage.getItem(P + k)) : null; if (v === null || v === undefined) throw new Error('no such key'); return v; },
+    set(k, v) { mem[k] = String(v); if (rem) ls(() => localStorage.setItem(P + k, String(v))); },
+    remove(k) { delete mem[k]; ls(() => localStorage.removeItem(P + k)); },
+    remember(on) {
+      rem = !!on;
+      ls(() => localStorage.setItem('grkc_remember', rem ? '1' : '0'));
+      if (rem) Object.keys(mem).forEach(k => ls(() => localStorage.setItem(P + k, mem[k])));
+      else ls(() => { Object.keys(localStorage).filter(k => k.indexOf(P) === 0).forEach(k => localStorage.removeItem(k)); });
+    },
+    remembered() { return rem; }
+  };
+})();
 class Timer {
   static schedule(ms, repeat, cb) {
     const id = repeat ? setInterval(cb, ms) : setTimeout(cb, ms);
@@ -45,13 +61,13 @@ const FileManager = {
 class Notification {
   schedule() { try { post({ t: 'alert', title: this.title || '', body: this.body || '' }); } catch (e) { /* ignore */ } return Promise.resolve(); }
 }
-// Market data only: plain GET with just the Accept header, so the browser sends a simple request (no CORS preflight).
+// Market data: plain GET with just the Accept header (no CORS preflight). Only signed balance checks (req.signed) send their auth headers.
 class Request {
   constructor(url) { this.url = url; this.method = 'GET'; this.headers = {}; this.timeoutInterval = 60; this.body = null; this.response = null; }
   async loadString() {
     const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), (this.timeoutInterval || 60) * 1000);
     try {
-      const r = await fetch(this.url, { method: this.method || 'GET', headers: { Accept: 'application/json' }, signal: ctl.signal, cache: 'no-store', credentials: 'omit' });
+      const r = await fetch(this.url, { method: this.method || 'GET', headers: this.signed ? Object.assign({ Accept: 'application/json' }, this.headers) : { Accept: 'application/json' }, signal: ctl.signal, cache: 'no-store', credentials: 'omit' });
       this.response = { statusCode: r.status };
       return await r.text();
     } catch (e) {
@@ -149,12 +165,12 @@ const DEFAULTS = {
   notify: true, alertScore: 75,
   leverage: 5, riskPct: 1, maxMarginPct: 25, tpR: 2, slAtr: 1.2, maxSlipPct: 0.5,
   testnet: false, widgetN: 12, mode: 'trend', flow: true, btDays: 7, btCoins: 10, btMinScore: 60,
-  exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
+  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
 };
 const LIMITS = {
   topN: [5, 80], minVolM: [0, 2000], refreshSec: [20, 900], minScore: [0, 100], alertScore: [30, 100],
   leverage: [1, 50], riskPct: [0.1, 5], maxMarginPct: [1, 90], tpR: [0.5, 6], slAtr: [0.5, 4],
-  maxSlipPct: [0.05, 2], widgetN: [3, 25], btDays: [3, 14], btCoins: [3, 30], btMinScore: [30, 95]
+  maxSlipPct: [0.05, 2], widgetN: [3, 25], paperStart: [100, 1000000], btDays: [3, 14], btCoins: [3, 30], btMinScore: [30, 95]
 };
 
 // ---------------------------------------------------------------- utils
@@ -755,7 +771,7 @@ function sizeOrder(sig, spec, acct, S, price) {
 const ST = {
   S: null, wv: null, closed: false, outbox: [], scanning: false, nextScanAt: 0, nextAcctAt: 0, acctBusy: false,
   orderBusy: false, closeBusy: false, btBusy: false, of: {}, focus: null, bookBusy: false, nextBookAt: 0, posList: [], last: null,
-  candles: {}, markets: {}, offsetSec: 0, previews: {}, thr: {}, hostIdx: {}, bnPrem: null
+  paper: { bal: 1000, start: 1000, pos: [], hist: [] }, paperBusy: false, nextPaperAt: 0, paperPx: {}, candles: {}, markets: {}, offsetSec: 0, previews: {}, thr: {}, hostIdx: {}, bnPrem: null
 };
 function fm() { return FileManager.local(); }
 function dataDir() { const f = fm(); const p = f.joinPath(f.documentsDirectory(), 'gate-radar'); if (!f.fileExists(p)) f.createDirectory(p, true); return p; }
@@ -777,6 +793,7 @@ function cleanSettings(s) {
   if (out.mode !== 'sweep') out.mode = 'trend';
   if (EXS.indexOf(out.btEx) < 0) out.btEx = 'gate';
   if (!EXS.some(ex => out[EX_KEY[ex]])) out.exGate = true;
+  out.paperStart = Math.round(out.paperStart);
   for (const k of ['topN', 'refreshSec', 'minScore', 'alertScore', 'leverage', 'widgetN', 'btDays', 'btCoins', 'btMinScore']) out[k] = Math.round(out[k]);
   return out;
 }
@@ -814,6 +831,7 @@ function makeGate(o) {
     const req = new Request(o.host + API_PREFIX + path + (qs ? '?' + qs : ''));
     req.method = method;
     req.timeoutInterval = 20;
+    if (o.key) req.signed = true;
     const headers = { 'Accept': 'application/json', 'Content-Type': 'application/json' };
     if (o.key) {
       const ts = String(Math.floor(Date.now() / 1000 + (ST.offsetSec || 0)));
@@ -1255,7 +1273,7 @@ function initMsg() {
   const k = getKeys();
   return {
     t: 'init', v: APP_VERSION, web: WEB, S: ST.S, L: LIMITS, D: DEFAULTS, hasKeys: !!k, EX: EXS.map(id => ({ id, name: EXN[id], key: EX_KEY[id] })),
-    keyHint: k ? k.key.slice(0, 4) + '...' + k.key.slice(-4) : '', testnet: ST.S.testnet
+    keyHint: k ? k.key.slice(0, 4) + '...' + k.key.slice(-4) : '', testnet: ST.S.testnet, exKeys: exKeyState(), remember: typeof Keychain.remember === 'function' ? !!Keychain.remembered() : false
   };
 }
 function scanMsg() { return ST.last ? { t: 'scan', at: ST.last.at, results: ST.last.results, stats: ST.last.stats } : null; }
@@ -1341,17 +1359,162 @@ function detailMsg(c, tf) {
     e9: e9.slice(s).map(v => (isFinite(v) ? v : null)), e21: e21.slice(s).map(v => (isFinite(v) ? v : null))
   };
 }
+// ---------------------------------------------------------------- paper trading (virtual account, all exchanges)
+const PAPER_SLIP = 0.0002;
+function paperLoad() {
+  const p = readJSON('paper.json', null), start = ST.S.paperStart;
+  if (p && isFinite(p.bal) && Array.isArray(p.pos) && Array.isArray(p.hist)) return { bal: p.bal, start: num(p.start, start), pos: p.pos, hist: p.hist.slice(0, 200) };
+  return { bal: start, start, pos: [], hist: [] };
+}
+function paperSave() { writeJSON('paper.json', ST.paper); }
+function paperMargin(P) { return P.pos.reduce((s, x) => s + x.margin, 0); }
+function paperAvail(P) { return Math.max(0, P.bal - paperMargin(P)); }
+// Same plan shape as sizeOrder so the confirm screen can be shared. Quantity is in coins, not contracts.
+function paperSize(sig, spec, S, price, avail, ex) {
+  const errors = [], notes = [], d = sig.d, tick = spec.order_price_round || '0.0001';
+  if (!(avail > 0)) errors.push('No free balance in the paper account. Reset it in the Paper sheet.');
+  const lev = Math.max(1, Math.min(Math.round(S.leverage), num(spec.leverage_max, 20)));
+  if (lev < S.leverage) notes.push('Leverage capped at ' + lev + 'x for this coin');
+  const slPct = sig.plan.slPct, tpPct = sig.plan.tpPct, slDist = price * slPct;
+  const riskUsd = avail * S.riskPct / 100;
+  let qty = slDist > 0 ? riskUsd / slDist : 0;
+  const byMargin = price > 0 ? (avail * S.maxMarginPct / 100) * lev / price : 0;
+  if (qty > byMargin) { qty = byMargin; notes.push('Size limited by max margin (' + S.maxMarginPct + '% of free balance)'); }
+  qty = parseFloat(qty.toPrecision(4));
+  const notional = qty * price, margin = notional / lev, fr = num(spec.taker_fee_rate, 0.0005), fees = notional * fr * 2;
+  if (notional < 5) errors.push('Too small (' + fmtNum(notional, 2) + ' USDT). Raise "Risk per trade" or reset with a bigger paper balance.');
+  const maxLoss = qty * slDist + fees, target = qty * price * tpPct - fees;
+  const liqPct = 1 / lev - num(spec.maintenance_rate, 0.005);
+  if (slPct >= liqPct * 0.85) errors.push('Leverage ' + lev + 'x is too high for a ' + (slPct * 100).toFixed(2) + '% stop (liquidation is only ~' + (liqPct * 100).toFixed(1) + '% away). Lower leverage in Settings.');
+  const q = fmtNum(qty, qty < 1 ? 6 : 3);
+  return {
+    errors, notes, size: qty, lev, price, mult: 1, slPct, tpPct, notional, margin, fees, maxLoss, target, riskUsd, avail, liqPct, fr,
+    riskPct: S.riskPct, base: String(spec.base || sig.c).replace(/_?USDT$/, ''), sizeS: q, qtyS: q, paper: true, ex,
+    priceS: priceStr(price, tick), slS: priceStr(price * (1 - d * slPct), tick), tpS: priceStr(price * (1 + d * tpPct), tick), limitS: priceStr(price, tick)
+  };
+}
+async function paperPrice(ex, c, fallback) {
+  try {
+    const bars = await ADP[ex].candles(c, '1m', 3);
+    const b = bars.filter(x => x.c > 0).sort((a, z) => a.t - z.t).pop();
+    if (b) return b.c;
+  } catch (e) { /* fall back to the scan price */ }
+  return fallback;
+}
+async function paperPreview(id, p0, sig, isSw, rid) {
+  const ex = p0.ex, c = p0.c, spec = specOf(ex, c) || {};
+  const price = await paperPrice(ex, c, sig.price);
+  if (!(price > 0)) throw new Error('No live price for ' + c);
+  let basis = sig, stop = null;
+  if (isSw) {
+    const sw = sig.sweep;
+    stop = sw.stop;
+    const slPct = (price - stop) * sw.d / price;
+    if (!(slPct > 0)) throw new Error('Price is already past the sweep stop (' + sw.slS + ') - the setup failed.');
+    basis = { c, d: sw.d, plan: { slPct, tpPct: slPct * ST.S.tpR } };
+  }
+  const plan = paperSize(basis, spec, ST.S, price, paperAvail(ST.paper), ex);
+  if (isSw && plan.slPct > 0.015) plan.errors.push('Price moved away from the sweep: the stop is now ' + (plan.slPct * 100).toFixed(2) + '% away, too wide for this setup.');
+  if (ST.paper.pos.some(x => x.ex === ex && x.c === c)) plan.errors.unshift('You already have an open paper ' + c + ' position on ' + EXN[ex] + '.');
+  const now = Date.now();
+  for (const k of Object.keys(ST.previews)) if (now - ST.previews[k].at > 120e3) delete ST.previews[k];
+  const pid = 'p' + now.toString(36) + Math.random().toString(36).slice(2, 6), dir = basis.d > 0 ? 'LONG' : 'SHORT';
+  ST.previews[pid] = { at: now, c, ex, d: basis.d, dir, plan, spec, setup: isSw ? 'sweep' : 'trend', stop, paper: true, score: sig.score };
+  post({ t: 'preview', pid, rid, c, ex, dir, setup: isSw ? 'sweep' : 'trend', plan: Object.assign({}, plan), testnet: false, paper: true });
+}
+function paperOpen(pv) {
+  const P = pv.plan, d = pv.d, slip = PAPER_SLIP;
+  const entry = P.price * (1 + d * slip);
+  const sl = pv.setup === 'sweep' ? pv.stop : entry * (1 - d * P.slPct);
+  const risk = Math.abs(entry - sl), tp = pv.setup === 'sweep' ? entry + d * risk * ST.S.tpR : entry * (1 + d * P.tpPct);
+  const pos = {
+    id: pv.ex + ':' + pv.c, ex: pv.ex, c: pv.c, b: P.base, d, dir: pv.dir, entry, qty: P.size, margin: P.margin, lev: P.lev, fr: P.fr,
+    sl, tp, risk: P.size * risk + P.size * entry * P.fr * 2, openedAt: Date.now(), barT: Math.floor(Date.now() / 60e3) * 60, setup: pv.setup, tick: pv.spec.order_price_round || '0.0001'
+  };
+  ST.paper.pos.push(pos);
+  paperSave();
+  return pos;
+}
+// Walks 1m candles after the entry bar. Stop wins when a bar touches both levels.
+function paperCheck(p, bars) {
+  const d = p.d;
+  for (const b of bars.slice().sort((a, z) => a.t - z.t)) {
+    if (b.t <= p.barT) continue;
+    const slHit = d > 0 ? b.l <= p.sl : b.h >= p.sl, tpHit = d > 0 ? b.h >= p.tp : b.l <= p.tp;
+    if (slHit) { const base = d > 0 ? Math.min(b.o, p.sl) : Math.max(b.o, p.sl); return { hit: 'sl', px: base * (1 - d * PAPER_SLIP), t: b.t }; }
+    if (tpHit) return { hit: 'tp', px: p.tp, t: b.t };
+  }
+  return null;
+}
+function paperPnl(p, px) { return p.d * (px - p.entry) * p.qty - p.qty * p.entry * p.fr - p.qty * px * p.fr; }
+function paperClose(p, px, why) {
+  const P = ST.paper, pnl = paperPnl(p, px);
+  P.pos = P.pos.filter(x => x.id !== p.id);
+  P.bal += pnl;
+  P.hist.unshift({ ex: p.ex, c: p.c, b: p.b, dir: p.dir, entry: p.entry, exit: px, qty: p.qty, pnl, r: p.risk > 0 ? pnl / p.risk : 0, why, openedAt: p.openedAt, closedAt: Date.now(), tick: p.tick });
+  P.hist = P.hist.slice(0, 200);
+  paperSave();
+  const txt = (why === 'tp' ? 'Take-profit hit' : why === 'sl' ? 'Stop-loss hit' : 'Closed') + ': ' + p.dir + ' ' + p.b + ' ' + (pnl >= 0 ? '+' : '-') + Math.abs(pnl).toFixed(2) + ' USDT (paper)';
+  toast(txt, pnl >= 0 ? 'ok' : 'error');
+  if (ST.S.notify) {
+    try { const n = new Notification(); n.title = 'Paper: ' + p.b + ' ' + (why === 'tp' ? 'TP' : why === 'sl' ? 'SL' : 'closed'); n.body = txt; n.sound = 'default'; n.threadIdentifier = 'gate-radar-paper'; Promise.resolve(n.schedule()).catch(() => {}); }
+    catch (e) { console.log('notify: ' + errMsg(e)); }
+  }
+}
+function paperStats(P) {
+  const h = P.hist, w = h.filter(x => x.pnl > 0), tot = h.reduce((s, x) => s + x.pnl, 0);
+  return { n: h.length, wins: w.length, rate: h.length ? w.length / h.length : 0, pnl: tot, avgR: h.length ? h.reduce((s, x) => s + x.r, 0) / h.length : 0 };
+}
+function paperMsg() {
+  const P = ST.paper, px = ST.paperPx || {};
+  const pos = P.pos.map(p => { const last = px[p.id] || p.entry; return Object.assign({}, p, { last, upl: paperPnl(p, last) }); });
+  const upl = pos.reduce((s, x) => s + x.upl, 0);
+  return { t: 'paper', bal: P.bal, start: P.start, avail: paperAvail(P), margin: paperMargin(P), upl, equity: P.bal + upl, pos, hist: P.hist.slice(0, 60), stats: paperStats(P) };
+}
+async function paperTick() {
+  ST.paperBusy = true;
+  try {
+    ST.paperPx = ST.paperPx || {};
+    for (const p of ST.paper.pos.slice()) {
+      try {
+        const lim = clamp(Math.ceil((Date.now() / 1000 - p.barT) / 60) + 3, 5, 600);
+        const bars = await ADP[p.ex].candles(p.c, '1m', lim);
+        if (!bars.length) continue;
+        const hit = paperCheck(p, bars);
+        if (hit) { paperClose(p, hit.px, hit.hit); delete ST.paperPx[p.id]; }
+        else { const l = bars.slice().sort((a, z) => a.t - z.t).pop(); if (l && l.c > 0) ST.paperPx[p.id] = l.c; }
+      } catch (e) { console.log('paper ' + p.id + ': ' + errMsg(e)); }
+    }
+    post(paperMsg());
+  } finally { ST.paperBusy = false; ST.nextPaperAt = Date.now() + 10000; }
+}
+async function paperManualClose(id) {
+  const p = ST.paper.pos.find(x => x.id === id);
+  if (!p) throw new Error('Position not found');
+  const px = await paperPrice(p.ex, p.c, (ST.paperPx || {})[p.id] || p.entry);
+  paperClose(p, px * (1 - p.d * PAPER_SLIP), 'manual');
+  post(paperMsg());
+}
+function paperReset() {
+  ST.paper = { bal: ST.S.paperStart, start: ST.S.paperStart, pos: [], hist: [] };
+  ST.paperPx = {};
+  paperSave();
+  post(paperMsg());
+  toast('Paper account reset to ' + ST.S.paperStart + ' USDT', 'ok');
+}
+
 function firstTicker(x) { return Array.isArray(x) ? x[0] : x; }
 async function doPreview(id, rid, setup) {
   const pid0 = splitId(id);
   if (!pid0) throw new Error('Unknown coin - refresh and try again');
-  if (pid0.ex !== 'gate') throw new Error('Orders from this app go to Gate only. ' + EXN[pid0.ex] + ' is analysis-only here.');
+  if (!ST.S.paper && pid0.ex !== 'gate') throw new Error('Real orders from this app go to Gate only. ' + EXN[pid0.ex] + ' is analysis-only here.');
   const c = pid0.c;
   const sig = ST.last && ST.last.results.find(r => r.id === id);
   const isSw = setup === 'sweep';
   if (!sig) throw new Error('Signal not found - refresh and try again');
   if (isSw && !sig.sweep) throw new Error('This sweep is no longer active. Sweeps last only a few minutes - wait for the next one.');
   if (Date.now() - ST.last.at > (isSw ? 150e3 : 5 * 60e3)) throw new Error((isSw ? 'Sweep setups go stale fast' : 'Signal is older than 5 minutes') + ' - refresh first');
+  if (ST.S.paper) return paperPreview(id, pid0, sig, isSw, rid);
   const g = privateClient(), tp = tradePublic();
   const r = await Promise.all([
     g.get('/futures/' + SETTLE + '/accounts'),
@@ -1395,6 +1558,13 @@ async function doOrder(pid) {
   if (!pv) throw new Error('This preview expired - prepare the order again');
   if (Date.now() - pv.at > 90e3) throw new Error('Preview is older than 90 seconds - prepare the order again');
   if (pv.plan.errors.length) throw new Error(pv.plan.errors[0]);
+  if (pv.paper) {
+    if (ST.paper.pos.some(x => x.id === pv.ex + ':' + pv.c)) throw new Error('Already open in paper');
+    const pos = paperOpen(pv);
+    post({ t: 'orderDone', pid, ok: true, opened: true, paper: true, steps: [{ ok: true, text: 'Paper ' + pv.dir + ' ' + pos.b + ' opened at ' + priceStr(pos.entry, pos.tick) + ' (virtual, no real money)' }, { ok: true, text: 'Stop-loss ' + priceStr(pos.sl, pos.tick) + ' · take-profit ' + priceStr(pos.tp, pos.tick) + ' are watched automatically while the app is open' }] });
+    post(paperMsg());
+    return;
+  }
   if (ST.orderBusy) throw new Error('Another order is still running');
   ST.orderBusy = true;
   const steps = [];
@@ -1524,6 +1694,144 @@ async function saveKeys(key, secret) {
     post({ t: 'keys', ok: false, msg: 'Gate rejected the key: ' + errMsg(e) });
   }
 }
+// ---------------------------------------------------------------- SHA-256 / HMAC-SHA256 (Binance, MEXC, Bitget signatures)
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]);
+function sha256(bytes) {
+  const H = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  const len = bytes.length, total = Math.ceil((len + 9) / 64) * 64, m = new Uint8Array(total);
+  m.set(bytes); m[len] = 0x80;
+  const dv = new DataView(m.buffer);
+  dv.setUint32(total - 8, Math.floor(len / 0x20000000), false); dv.setUint32(total - 4, (len * 8) >>> 0, false);
+  const w = new Uint32Array(64), rr = (x, n) => (x >>> n) | (x << (32 - n));
+  for (let o = 0; o < total; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4, false);
+    for (let i = 16; i < 64; i++) {
+      const s0 = rr(w[i - 15], 7) ^ rr(w[i - 15], 18) ^ (w[i - 15] >>> 3), s1 = rr(w[i - 2], 17) ^ rr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & f) ^ (~e & g)) + SHA256_K[i] + w[i]) | 0;
+      const t2 = ((rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+  }
+  const out = new Uint8Array(32), od = new DataView(out.buffer);
+  for (let i = 0; i < 8; i++) od.setUint32(i * 4, H[i], false);
+  return out;
+}
+function hmacSha256(key, msg) {
+  const k = key.length > 64 ? sha256(key) : key, kp = new Uint8Array(64); kp.set(k);
+  const ip = new Uint8Array(64 + msg.length), op = new Uint8Array(96);
+  for (let i = 0; i < 64; i++) { ip[i] = kp[i] ^ 0x36; op[i] = kp[i] ^ 0x5c; }
+  ip.set(msg, 64); op.set(sha256(ip), 64);
+  return sha256(op);
+}
+function b64(bytes) {
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const n = (bytes[i] << 16) | ((bytes[i + 1] || 0) << 8) | (bytes[i + 2] || 0);
+    s += A[(n >> 18) & 63] + A[(n >> 12) & 63] + (i + 1 < bytes.length ? A[(n >> 6) & 63] : '=') + (i + 2 < bytes.length ? A[n & 63] : '=');
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------- exchange API keys (read-only balance check)
+const KEY_EX = ['gate', 'binance', 'mexc', 'bitget'];
+function exKeyNames(ex) { return ['gr_ex_' + ex + '_key', 'gr_ex_' + ex + '_secret', 'gr_ex_' + ex + '_pass']; }
+function exCreds(ex) {
+  if (ex === 'gate') return getKeys();
+  const n = exKeyNames(ex);
+  try { if (Keychain.contains(n[0]) && Keychain.contains(n[1])) return { key: Keychain.get(n[0]), secret: Keychain.get(n[1]), pass: Keychain.contains(n[2]) ? Keychain.get(n[2]) : '' }; }
+  catch (e) { console.log('keychain: ' + errMsg(e)); }
+  return null;
+}
+async function signedGet(url, headers) {
+  const req = new Request(url);
+  req.method = 'GET'; req.timeoutInterval = 20; req.signed = true;
+  req.headers = Object.assign({ 'Accept': 'application/json' }, headers);
+  let text;
+  try { text = await req.loadString(); }
+  catch (e) { const er = new Error('Network error (' + errMsg(e) + ')'); er.label = 'NETWORK'; throw er; }
+  const status = (req.response && req.response.statusCode) || 0;
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+  return { status, data, text };
+}
+// Returns { avail, equity } in USDT. Read-only: only balance endpoints are ever called with keys on non-Gate exchanges.
+async function exBalance(ex, cr) {
+  const ts = Date.now() + (ST.offsetSec || 0) * 1000;
+  if (ex === 'gate') {
+    const a = await makeGate({ host: tradeHost(), key: cr.key, secret: cr.secret }).get('/futures/' + SETTLE + '/accounts');
+    return { avail: num(a.available) || num(a.cross_available), equity: num(a.total) };
+  }
+  if (ex === 'binance') {
+    const q = 'recvWindow=10000&timestamp=' + Math.round(ts);
+    const r = await signedGet(BINANCE_HOST + '/fapi/v2/balance?' + q + '&signature=' + toHex(hmacSha256(utf8(cr.secret), utf8(q))), { 'X-MBX-APIKEY': cr.key });
+    if (r.status !== 200 || !Array.isArray(r.data)) throw exErr(ex, r.status, r.data, r.text);
+    const u = r.data.find(x => x.asset === 'USDT') || {};
+    return { avail: num(u.availableBalance), equity: num(u.balance) + num(u.crossUnPnl) };
+  }
+  if (ex === 'mexc') {
+    const t = String(Math.round(ts));
+    const r = await signedGet(MEXC_HOSTS[1] + '/api/v1/private/account/assets', { 'ApiKey': cr.key, 'Request-Time': t, 'Signature': toHex(hmacSha256(utf8(cr.secret), utf8(cr.key + t))), 'Content-Type': 'application/json' });
+    if (r.status !== 200 || !r.data || r.data.success === false) throw exErr(ex, r.status, r.data, r.text);
+    const u = (Array.isArray(r.data.data) ? r.data.data : []).find(x => x.currency === 'USDT') || {};
+    return { avail: num(u.availableBalance), equity: num(u.equity) };
+  }
+  if (ex === 'bitget') {
+    const path = '/api/v2/mix/account/accounts?productType=USDT-FUTURES', t = String(Math.round(ts));
+    const r = await signedGet(BITGET_HOST + path, {
+      'ACCESS-KEY': cr.key, 'ACCESS-SIGN': b64(hmacSha256(utf8(cr.secret), utf8(t + 'GET' + path))), 'ACCESS-TIMESTAMP': t, 'ACCESS-PASSPHRASE': cr.pass || '', 'Content-Type': 'application/json', 'locale': 'en-US'
+    });
+    if (r.status !== 200 || !r.data || String(r.data.code) !== '00000') throw exErr(ex, r.status, r.data, r.text);
+    const u = (Array.isArray(r.data.data) ? r.data.data : []).find(x => String(x.marginCoin).toUpperCase() === 'USDT') || {};
+    return { avail: num(u.available), equity: num(u.accountEquity) || num(u.usdtEquity) };
+  }
+  throw new Error('Unknown exchange');
+}
+function exKeyState() {
+  const o = {};
+  for (const ex of KEY_EX) { const c = exCreds(ex); o[ex] = c ? { hint: c.key.slice(0, 4) + '...' + c.key.slice(-4), pass: !!c.pass, bal: (ST.exBal || {})[ex] || null } : null; }
+  return o;
+}
+async function exConnect(ex, key, secret, pass) {
+  if (KEY_EX.indexOf(ex) < 0) return;
+  if (ex === 'gate') return saveKeys(key, secret);
+  key = String(key || '').trim(); secret = String(secret || '').trim(); pass = String(pass || '').trim();
+  const bad = m => post({ t: 'exkey', ex, ok: false, msg: m });
+  if (!/^[A-Za-z0-9_\-]{8,128}$/.test(key) || !/^[A-Za-z0-9_\-+\/=]{8,256}$/.test(secret)) return bad('That does not look like an API key / secret for ' + EXN[ex] + '. Copy them again without spaces.');
+  if (ex === 'bitget' && !/^[\x21-\x7e]{4,64}$/.test(pass)) return bad('Bitget also needs the API passphrase you chose when you created the key.');
+  try {
+    const b = await exBalance(ex, { key, secret, pass });
+    const n = exKeyNames(ex);
+    Keychain.set(n[0], key); Keychain.set(n[1], secret);
+    if (ex === 'bitget') Keychain.set(n[2], pass);
+    ST.exBal = ST.exBal || {}; ST.exBal[ex] = { avail: b.avail, equity: b.equity, at: Date.now() };
+    post({ t: 'exkey', ex, ok: true, msg: 'Connected. Futures balance: ' + fmtNum(b.avail, 2) + ' USDT available · equity ' + fmtNum(b.equity, 2) + ' USDT. Read-only: orders from this app still go to Gate only.' });
+    post(initMsg());
+  } catch (e) { bad(EXN[ex] + ' rejected the key: ' + errMsg(e)); }
+}
+async function exRefresh(ex) {
+  const cr = exCreds(ex);
+  if (!cr) return;
+  try { const b = await exBalance(ex, cr); ST.exBal = ST.exBal || {}; ST.exBal[ex] = { avail: b.avail, equity: b.equity, at: Date.now() }; post({ t: 'exkey', ex, ok: true, msg: 'Balance: ' + fmtNum(b.avail, 2) + ' USDT available · equity ' + fmtNum(b.equity, 2) + ' USDT' }); post(initMsg()); }
+  catch (e) { post({ t: 'exkey', ex, ok: false, msg: errMsg(e) }); }
+}
+function exDisconnect(ex) {
+  if (ex === 'gate') { clearKeys(); return; }
+  for (const k of exKeyNames(ex)) { try { if (Keychain.contains(k)) Keychain.remove(k); } catch (e) { /* ignore */ } }
+  if (ST.exBal) delete ST.exBal[ex];
+  post(initMsg());
+}
+
 function clearKeys() {
   const n = keyNames(ST.S.testnet);
   for (const k of n) { try { if (Keychain.contains(k)) Keychain.remove(k); } catch (e) {} }
@@ -1532,7 +1840,7 @@ function clearKeys() {
 }
 async function handleAction(a) {
   switch (a && a.a) {
-    case 'ready': ST.uiReady = true; post(initMsg()); { const m = scanMsg(); if (m) { post(m); post(streamMsg(ST.last)); } } post({ t: 'next', at: ST.nextScanAt }); ST.nextAcctAt = 0; break;
+    case 'ready': ST.uiReady = true; post(initMsg()); post(paperMsg()); { const m = scanMsg(); if (m) { post(m); post(streamMsg(ST.last)); } } post({ t: 'next', at: ST.nextScanAt }); ST.nextAcctAt = 0; break;
     case 'scan': if (!ST.scanning) ST.nextScanAt = 0; break;
     case 'detail': post(detailMsg(String(a.c), String(a.tf))); break;
     case 'preview':
@@ -1547,6 +1855,11 @@ async function handleAction(a) {
       try { await doClose(String(a.c)); } catch (e) { toast('Close failed: ' + errMsg(e), 'error'); }
       break;
     case 'account': ST.nextAcctAt = 0; break;
+    case 'paper': post(paperMsg()); break;
+    case 'paperClose':
+      try { await paperManualClose(String(a.id)); } catch (e) { toast('Close failed: ' + errMsg(e), 'error'); }
+      break;
+    case 'paperReset': paperReset(); break;
     case 'settings': {
       const old = ST.S, raw = Object.assign({}, old, a.s || {});
       ST.S = cleanSettings(raw);
@@ -1568,6 +1881,10 @@ async function handleAction(a) {
       break;
     }
     case 'keys': await saveKeys(a.key, a.secret); break;
+    case 'exkey': await exConnect(String(a.ex), a.key, a.secret, a.pass); break;
+    case 'remember': try { if (typeof Keychain.remember === 'function') Keychain.remember(!!a.on); } catch (e) { /* ignore */ } post(initMsg()); break;
+    case 'exrefresh': await exRefresh(String(a.ex)); break;
+    case 'exclear': exDisconnect(String(a.ex)); toast(EXN[String(a.ex)] + ' API key removed from this device', 'ok'); break;
     case 'clearKeys': clearKeys(); toast('API key removed from this iPhone', 'ok'); break;
     case 'open': { const p = splitId(a.id); if (p) Safari.open(ADP[p.ex].web(p.c)); break; }
     case 'of':
@@ -1608,6 +1925,7 @@ function tick() {
   const now = Date.now();
   if (ST.focus && !ST.bookBusy && now >= ST.nextBookAt) pollBook();
   if (!ST.scanning && now >= ST.nextScanAt) runScan();
+  if (ST.paper.pos.length && !ST.paperBusy && now >= ST.nextPaperAt) paperTick();
   if (!ST.acctBusy && now >= ST.nextAcctAt) {
     if (getKeys()) refreshAccount();
     else ST.nextAcctAt = now + 5000;
@@ -1840,6 +2158,7 @@ table.grid{width:100%;border-collapse:collapse;margin:10px 0;font-size:13.5px;ba
 .keybox{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:12px;margin-top:6px}
 .keybox .stat{font-size:14px;margin-bottom:8px}
 .keybox input{width:100%;min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font:16px ui-monospace,Menlo,monospace;padding:0 10px;margin-bottom:8px}
+.xk{border-top:1px solid var(--line);padding:10px 0}.xk summary{cursor:pointer;font-size:14px;min-height:32px}.xk input{margin-top:8px}
 .keybox .two{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .keybox .go{margin:0;min-height:46px;font-size:15px}
 .keymsg{font-size:13px;margin:8px 0 0}
@@ -1939,6 +2258,7 @@ function pageScript() {
     keys: false, hint: '', test: false, acct: null, acctErr: '', pos: [], mode: null, acctLoaded: false,
     detail: null, tf: '5m', chart: null, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
     strat: 'trend', first: true, of: {}, book: {}, meta: {}, flowOn: true,
+    paper: null, exKeys: {}, exMsg: {}, remember: false,
     bt: null, btProg: null, btBusy: false, btCfg: { ex: 'gate', days: 7, coins: 10, min: 60 }
   };
   const EXO = ['gate', 'binance', 'mexc', 'bitget'];
@@ -2127,7 +2447,7 @@ function pageScript() {
   function onMsg(m) {
     switch (m.t) {
       case 'init':
-        st.S = m.S || {}; st.L = m.L || {}; st.v = m.v || ''; st.web = !!m.web; st.keys = !!m.hasKeys;
+        st.S = m.S || {}; st.L = m.L || {}; st.v = m.v || ''; st.web = !!m.web; st.keys = !!m.hasKeys; st.exKeys = m.exKeys || {}; st.remember = !!m.remember;
       if (st.web) { const f = $('.foot'); if (f) f.innerHTML = f.innerHTML.replace('Orders from this app go to Gate only.', 'This version is analysis only.'); } st.hint = m.keyHint || ''; st.test = !!m.testnet;
         if (st.first) {
           st.first = false; st.strat = st.S.mode === 'sweep' ? 'sweep' : 'trend';
@@ -2177,6 +2497,8 @@ function pageScript() {
       case 'keys': st.keyMsg = m; if (st.sheet === 'settings') renderKeyMsg(); break;
       case 'btProgress': st.btBusy = true; st.btProg = m; if (st.sheet === 'bt') renderBtOut(); break;
       case 'bt': st.btBusy = false; st.btProg = null; st.bt = m; if (st.sheet === 'bt') renderBtOut(); break;
+      case 'paper': st.paper = m; if (st.S.paper || m.pos.length) renderAcct(); if (st.sheet === 'paper') renderPaper(); break;
+      case 'exkey': st.exMsg[m.ex] = m; renderExMsg(m.ex); break;
       case 'toast': toast(m.text, m.level); break;
       case 'alert': toast((m.title || '') + (m.body ? '\n' + m.body : ''), 'alert'); beep(); break;
     }
@@ -2185,8 +2507,9 @@ function pageScript() {
   // ---- header / status / account
   function renderMode() {
     const b = $('#mode');
-    b.textContent = st.test ? 'TESTNET' : 'LIVE';
-    b.className = 'badge ' + (st.test ? 'test' : 'live');
+    const pp = !!st.S.paper;
+    b.textContent = pp ? 'PAPER' : st.web ? 'ANALYSIS' : st.test ? 'TESTNET' : 'LIVE';
+    b.className = 'badge ' + (pp || st.web || st.test ? 'test' : 'live');
     const on = exOn();
     $('#sub').textContent = (on.length > 1 ? on.length + ' exchanges' : (XN[on[0]] || 'Gate') + ' futures') + ' · 1m 5m 15m';
   }
@@ -2235,6 +2558,7 @@ function pageScript() {
   }
   function renderAcct() {
     const el = $('#acct');
+    if (st.S.paper) { renderPaperStrip(el); return; }
     if (st.web) { el.innerHTML = '<div class="cta"><p>Analysis only here. Place orders in the exchange app, using the entry, stop-loss and take-profit shown for each coin.</p></div>'; return; }
     if (!st.keys) {
       el.innerHTML = '<div class="cta"><p>Add your Gate API key to see balance and place trades with stop-loss and take-profit.</p><button class="btn-s" data-act="settings">Connect</button></div>';
@@ -2395,6 +2719,11 @@ function pageScript() {
     }).join('') + '</div>';
   }
   function tradeButtons(r, v, cls) {
+    if (st.S.paper) {
+      return '<button class="go ' + cls + '" data-act="prep">Paper ' + (v.sw ? 'sweep ' : '') + esc(v.dir) + ' (virtual)</button>' +
+        '<button class="link" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
+        '<p class="fine">Paper trading: virtual money, filled at the live price with fees and slippage. Nothing is sent to ' + esc(XN[r.ex]) + '.</p>';
+    }
     if (st.web) {
       return '<button class="go ghost" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
         '<p class="fine">Analysis only in the Safari version. Place the order in the ' + esc(XN[r.ex]) + ' app using the entry, stop-loss and take-profit above.</p>';
@@ -2530,24 +2859,24 @@ function pageScript() {
     const p = st.pv, P = p.plan, L = p.dir === 'LONG', cls = L ? 'long' : 'short', sw = p.setup === 'sweep';
     const errs = P.errors && P.errors.length ? '<ul class="errs">' + P.errors.map(e => '<li>' + esc(e) + '</li>').join('') + '</ul>' : '';
     const notes = P.notes && P.notes.length ? '<ul class="notes">' + P.notes.map(e => '<li>' + esc(e) + '</li>').join('') + '</ul>' : '';
-    openModal('<h3><span class="dir ' + cls + '">' + esc(p.dir) + '</span>' + (sw ? '<span class="tag">SWEEP</span>' : '') + esc(sym(p.c)) + '<span class="xb">Gate</span><span class="badge ' + (p.testnet ? 'test' : 'live') + '">' + (p.testnet ? 'TESTNET' : 'LIVE - real money') + '</span></h3>' +
+    openModal('<h3><span class="dir ' + cls + '">' + esc(p.dir) + '</span>' + (sw ? '<span class="tag">SWEEP</span>' : '') + esc(sym(p.c)) + '<span class="xb">' + esc(XN[p.ex] || 'Gate') + '</span><span class="badge ' + (p.paper || p.testnet ? 'test' : 'live') + '">' + (p.paper ? 'PAPER - virtual' : p.testnet ? 'TESTNET' : 'LIVE - real money') + '</span></h3>' +
       '<dl class="kv">' +
-      '<dt>Size</dt><dd>' + esc(P.sizeS) + ' contracts <small>(' + esc(P.qtyS) + ' ' + esc(P.base) + ')</small></dd>' +
-      '<dt>Entry</dt><dd>≈ ' + esc(P.priceS) + ' <small>limit IOC ' + esc(P.limitS) + '</small></dd>' +
+      '<dt>Size</dt><dd>' + (P.paper ? esc(P.qtyS) + ' ' + esc(P.base) : esc(P.sizeS) + ' contracts <small>(' + esc(P.qtyS) + ' ' + esc(P.base) + ')</small>') + '</dd>' +
+      '<dt>Entry</dt><dd>≈ ' + esc(P.priceS) + (P.paper ? ' <small>market + slippage</small>' : ' <small>limit IOC ' + esc(P.limitS) + '</small>') + '</dd>' +
       '<dt>Stop-loss</dt><dd class="dn">' + esc(P.slS) + ' <small>' + pct((L ? -1 : 1) * P.slPct * 100) + '</small></dd>' +
       '<dt>Take-profit</dt><dd class="up">' + esc(P.tpS) + ' <small>' + pct((L ? 1 : -1) * P.tpPct * 100) + '</small></dd>' +
       '<dt>Leverage</dt><dd>' + esc(P.lev) + 'x isolated · margin ' + fmt(P.margin, 2) + ' USDT</dd>' +
       '<dt>If stopped</dt><dd class="dn">≈ −' + fmt(P.maxLoss, 2) + ' USDT</dd>' +
       '<dt>If target hit</dt><dd class="up">≈ +' + fmt(P.target, 2) + ' USDT</dd>' +
-      '<dt>Available</dt><dd>' + fmt(P.avail, 2) + ' USDT · risk ' + esc(P.riskPct) + '%</dd>' +
+      '<dt>' + (P.paper ? 'Paper free' : 'Available') + '</dt><dd>' + fmt(P.avail, 2) + ' USDT · risk ' + esc(P.riskPct) + '%</dd>' +
       '</dl>' + notes + errs +
-      '<p class="fine">' + (sw ? 'The stop stays just beyond the sweep wick; the target is the same reward multiple of your real risk from the fill.' : 'Stop-loss and take-profit are recalculated from your real fill price.') + ' Both are placed as Gate position TP/SL right after the entry fills. Fees and slippage are estimates.</p>' +
-      '<div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go ' + cls + '" data-act="confirm" disabled' + (P.errors && P.errors.length ? '' : ' data-arm="1"') + '>Confirm ' + esc(p.dir) + '</button></div>', 'confirm');
+      '<p class="fine">' + (sw ? 'The stop stays just beyond the sweep wick; the target is the same reward multiple of your real risk from the fill.' : 'Stop-loss and take-profit are recalculated from your real fill price.') + (P.paper ? ' Paper trade: SL and TP are watched by this app while it is open (1m candles; if one candle touches both, the stop counts). Fees and slippage are estimates.' : ' Both are placed as Gate position TP/SL right after the entry fills. Fees and slippage are estimates.') + '</p>' +
+      '<div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go ' + cls + '" data-act="confirm" disabled' + (P.errors && P.errors.length ? '' : ' data-arm="1"') + '>Confirm ' + (p.paper ? 'paper ' : '') + esc(p.dir) + '</button></div>', 'confirm');
     setTimeout(() => { const b = document.querySelector('[data-arm]'); if (b && st.pv === p) b.disabled = false; }, 1200);
   }
   function renderOrder() {
     const o = st.ord, done = o.done;
-    let h = '<h3>' + (done ? (done.ok ? 'Order placed' : done.unknown ? 'Entry status unknown - check it' : done.opened ? 'Position opened - check it' : 'Order not placed') : '<span class="spin"></span>Placing order…') + '</h3><ul class="steps">';
+    let h = '<h3>' + (done ? (done.ok ? (done.paper ? 'Paper position opened' : 'Order placed') : done.unknown ? 'Entry status unknown - check it' : done.opened ? 'Position opened - check it' : 'Order not placed') : '<span class="spin"></span>Placing order…') + '</h3><ul class="steps">';
     for (const s of o.steps || []) h += '<li><span class="' + (s.ok ? 'ok' : 'no') + '">' + (s.ok ? '✓' : '✕') + '</span><span>' + esc(s.text) + '</span></li>';
     h += '</ul>';
     if (done && done.needClose) h += '<div class="errs" style="padding-left:12px">' + (done.unknown ? 'Gate did not confirm the entry. If a position opened, it has no stop-loss. Close it now or check the Gate app.' : 'The stop-loss is missing. Close the position now, or add a stop in the Gate app.') + '</div><button class="go short" data-act="closenow" data-c="' + esc(done.c) + '">Close ' + esc(sym(done.c)) + ' at market</button>';
@@ -2630,6 +2959,7 @@ function pageScript() {
 
   // ---- settings + keys
   const FIELDS = [
+    ['Mode', [['paper', 'Paper trading', 'Practice with virtual USDT on every exchange. While on, nothing real is ever sent.', 'bool'], ['paperStart', 'Paper starting balance (USDT)', 'Used by Reset in the Paper sheet']]],
     ['Exchanges to scan', [['exGate', 'Gate', 'Analysis + trading with your Gate key', 'bool'], ['exBinance', 'Binance', 'Analysis only', 'bool'],
       ['exMexc', 'MEXC', 'Analysis only', 'bool'], ['exBitget', 'Bitget', 'Analysis only', 'bool']]],
     ['Scanner', [['topN', 'Coins to scan', 'Per exchange: most liquid USDT perpetuals by 24h volume'], ['minVolM', 'Min 24h volume (million USDT)', ''],
@@ -2637,7 +2967,7 @@ function pageScript() {
       ['minScore', 'Show setups from score', '45 = watch, 60 = good, 75 = strong'],
       ['flow', 'Live order flow', 'Streams live trades for the top coins and the coin you open (uses more data)', 'bool']]],
     ['Alerts', [['notify', 'Notifications', 'Strong new setups while the app or widget runs', 'bool'], ['alertScore', 'Alert from score', '']]],
-    ['Trading (Gate)', [['leverage', 'Leverage (isolated)', 'The app blocks trades where liquidation is closer than the stop'],
+    ['Trading &amp; paper sizing', [['leverage', 'Leverage (isolated)', 'The app blocks trades where liquidation is closer than the stop'],
       ['riskPct', 'Risk per trade (% of available)', 'What you lose if the stop is hit'], ['maxMarginPct', 'Max margin per trade (%)', ''],
       ['tpR', 'Take-profit (x risk)', '2 = target is twice the stop distance'], ['slAtr', 'Stop distance (x 5m ATR)', 'Trend setups. The recent swing can widen it'],
       ['maxSlipPct', 'Max entry slippage (%)', 'Entry is a limit IOC order at most this far from the price'],
@@ -2654,17 +2984,83 @@ function pageScript() {
     if (refresh && document.activeElement && document.activeElement.tagName === 'INPUT') return;
     const el = $('#sheet');
     el.innerHTML = '<div class="sh-head"><div><div class="sh-title">Settings</div><div class="sh-sub">Gate Radar · saved on this iPhone</div></div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div>' +
-      '<div class="form">' + (st.web ? '<h4>Trading</h4><div class="keybox"><p class="help">The Safari version is analysis-only: it shows entry, stop-loss and take-profit and you place the order in the exchange app. For one-tap orders on Gate use the Scriptable version.</p></div>' : '<h4>Gate API key · ' + (st.test ? 'testnet' : 'live') + '</h4><div class="keybox">' +
+      '<div class="form">' + (st.web ? '<h4>Trading</h4><div class="keybox"><p class="help">The Safari version never sends real orders. Practice with Paper trading (switch below), or place the order in the exchange app using the entry, stop-loss and take-profit shown. For one-tap Gate orders use the Scriptable version.</p></div>' : '<h4>Gate API key · ' + (st.test ? 'testnet' : 'live') + '</h4><div class="keybox">' +
       '<div class="stat">' + (st.keys ? '<span class="up">●</span> Connected · key ' + esc(st.hint) : '<span class="dn">●</span> Not connected') + '</div>' +
       '<input id="k_key" placeholder="API key" autocomplete="off" autocapitalize="off" spellcheck="false">' +
       '<input id="k_sec" type="password" placeholder="API secret" autocomplete="off" autocapitalize="off" spellcheck="false">' +
       '<div class="two"><button class="go" data-act="savekeys">Save &amp; test</button><button class="go ghost" data-act="clearkeys"' + (st.keys ? '' : ' disabled') + '>Remove</button></div>' +
       '<div id="keymsg"></div>' +
       '<p class="help">Gate → Profile → API Management → Create API Key → APIv4. Account type: Classic (or Testnet for practice). Permission: <b>Perpetual Futures → Read and write</b> only. Never enable withdrawals. Keys without an IP whitelist expire after 90 days. The key stays in this iPhone’s Keychain and is only sent to Gate. Binance, MEXC and Bitget need no key: their market data is public.</p></div>') +
+      exKeysHTML() +
       FIELDS.map(g => '<h4>' + g[0] + '</h4>' + g[1].map(field).join('')).join('') +
       '<button class="go" data-act="savesettings" style="background:var(--acc)">Save settings</button>' +
       (st.web ? '<p class="help">Gate Radar ' + esc(st.v) + ' · Safari version. Settings are saved in this browser. It scans only while the app is open on screen (the screen stays awake) and alerts appear inside the app with a beep.</p></div>' : '<p class="help">Gate Radar ' + esc(st.v) + ' scans only while it is open on screen. The Home Screen widget refreshes when iOS allows (often every 15–30 minutes).</p></div>');
     renderKeyMsg();
+  }
+
+  // ---- paper account
+  function renderPaperStrip(el) {
+    const p = st.paper;
+    if (!p) { el.innerHTML = '<div class="cta"><p><span class="spin"></span>Loading paper account…</p></div>'; return; }
+    const sg = x => (x > 0 ? '+' : '') + fmt(x, 2);
+    let h = '<div class="row"><div><div class="k">Paper equity</div><div class="v">' + fmt(p.equity, 2) + '</div></div>' +
+      '<div><div class="k">Free</div><div class="v">' + fmt(p.avail, 2) + '</div></div>' +
+      '<div><div class="k">Open P/L</div><div class="v ' + (p.upl >= 0 ? 'up' : 'dn') + '">' + sg(p.upl) + '</div></div></div>';
+    for (const x of p.pos) {
+      const L = x.d > 0, roe = x.margin ? x.upl / x.margin * 100 : 0;
+      h += '<div class="pos"><div><div class="t"><span class="dir ' + (L ? 'long' : 'short') + '">' + (L ? 'LONG' : 'SHORT') + '</span> ' + esc(x.b) + ' <span class="s">' + esc(XN[x.ex]) + ' · ' + esc(x.lev) + 'x · paper</span></div>' +
+        '<div class="s">Entry ' + esc(priceTxt(x.entry, x.tick)) + ' · Now ' + esc(priceTxt(x.last, x.tick)) + ' · SL ' + esc(priceTxt(x.sl, x.tick)) + ' · TP ' + esc(priceTxt(x.tp, x.tick)) + '</div>' +
+        '<div><b class="' + (x.upl >= 0 ? 'up' : 'dn') + '">' + sg(x.upl) + ' USDT</b> <span class="s">' + pct(roe, 1) + '</span></div></div>' +
+        '<button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div>';
+    }
+    h += '<div class="row" style="margin-top:8px"><div class="s">' + (p.stats.n ? p.stats.n + ' closed · win ' + Math.round(p.stats.rate * 100) + '% · ' + sg(p.stats.pnl) + ' USDT' : 'No closed paper trades yet') + '</div><button class="btn-s" data-act="paper">History</button></div>';
+    el.innerHTML = h;
+  }
+  function priceTxt(v, tick) {
+    const d = (function (t) { const x = String(t || '0.0001'); const i = x.indexOf('.'); return i < 0 ? 0 : x.replace(/0+$/, '').length - i - 1; })(tick);
+    return Number(v).toFixed(Math.min(8, Math.max(0, d)));
+  }
+  function renderPaper() {
+    const p = st.paper, el = $('#sheet');
+    if (!p) { el.innerHTML = '<div class="sh-head"><div class="sh-title">Paper account</div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div><div class="empty">Loading…</div>'; return; }
+    const sg = x => (x > 0 ? '+' : '') + fmt(x, 2), s = p.stats;
+    let h = '<div class="sh-head"><div><div class="sh-title">Paper account</div><div class="sh-sub">Virtual USDT · not real money</div></div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div><div class="form">' +
+      '<dl class="kv"><dt>Equity</dt><dd>' + fmt(p.equity, 2) + ' USDT <small>start ' + fmt(p.start, 0) + '</small></dd><dt>Free</dt><dd>' + fmt(p.avail, 2) + ' USDT</dd>' +
+      '<dt>Closed trades</dt><dd>' + s.n + (s.n ? ' · win ' + Math.round(s.rate * 100) + '% · avg ' + (s.avgR >= 0 ? '+' : '') + s.avgR.toFixed(2) + 'R' : '') + '</dd>' +
+      '<dt>Realised</dt><dd class="' + (p.bal - p.start >= 0 ? 'up' : 'dn') + '">' + sg(p.bal - p.start) + ' USDT</dd></dl>';
+    h += '<h4>Open (' + p.pos.length + ')</h4>';
+    if (!p.pos.length) h += '<p class="help">No open paper positions. Open a coin and tap the Paper button.</p>';
+    for (const x of p.pos) h += '<div class="pos"><div><div class="t"><span class="dir ' + (x.d > 0 ? 'long' : 'short') + '">' + esc(x.dir) + '</span> ' + esc(x.b) + ' <span class="s">' + esc(XN[x.ex]) + '</span></div><div><b class="' + (x.upl >= 0 ? 'up' : 'dn') + '">' + sg(x.upl) + ' USDT</b></div></div><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div>';
+    h += '<h4>History</h4>';
+    if (!p.hist.length) h += '<p class="help">Closed trades appear here.</p>';
+    for (const x of p.hist) h += '<div class="pos"><div><div class="t"><span class="dir ' + (x.dir === 'LONG' ? 'long' : 'short') + '">' + esc(x.dir) + '</span> ' + esc(x.b) + ' <span class="s">' + esc(XN[x.ex]) + ' · ' + (x.why === 'tp' ? 'take-profit' : x.why === 'sl' ? 'stop-loss' : 'closed by you') + '</span></div>' +
+      '<div class="s">' + esc(priceTxt(x.entry, x.tick)) + ' → ' + esc(priceTxt(x.exit, x.tick)) + ' · ' + new Date(x.closedAt).toLocaleString() + '</div></div><div><b class="' + (x.pnl >= 0 ? 'up' : 'dn') + '">' + sg(x.pnl) + '</b><div class="s">' + (x.r >= 0 ? '+' : '') + x.r.toFixed(2) + 'R</div></div></div>';
+    h += '<button class="go ghost" data-act="paperaskreset" style="margin-top:14px">Reset paper account…</button><p class="help">Paper results ignore partial fills, funding and exchange outages, so real trading is usually a bit worse. This is practice, not financial advice.</p></div>';
+    el.innerHTML = h;
+  }
+  // ---- exchange API keys
+  function exKeysHTML() {
+    let h = '<h4>Exchange API keys</h4><div class="keybox"><p class="help">Connect an exchange to check that your key works and see its futures balance. ' +
+      (st.web ? 'In this Safari version keys are kept in memory only (gone when you close the page) unless you tick the box below. Orders are never sent from here.' : 'Keys are stored in the iPhone Keychain. Real orders from this app still go to Gate only; the other exchanges are balance-only.') +
+      ' Create keys with <b>read (or trade) permission only, withdrawals OFF</b>, and an IP whitelist if the exchange offers one.</p>';
+    for (const x of EXO) {
+      if (x === 'gate' && !st.web) continue;
+      const k = st.exKeys[x], b = k && k.bal;
+      h += '<details class="xk"' + (k ? '' : '') + '><summary><b>' + esc(XN[x]) + '</b> <span class="' + (k ? 'up' : 'dn') + '">●</span> ' + (k ? 'Connected · ' + esc(k.hint) + (b ? ' · ' + fmt(b.avail, 2) + ' USDT' : '') : 'Not connected') + '</summary>' +
+        '<input id="xk_key_' + x + '" placeholder="API key" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+        '<input id="xk_sec_' + x + '" type="password" placeholder="API secret" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+        (x === 'bitget' ? '<input id="xk_pas_' + x + '" type="password" placeholder="API passphrase" autocomplete="off" autocapitalize="off" spellcheck="false">' : '') +
+        '<div class="two"><button class="go" data-act="exsavekey" data-ex="' + x + '">Connect &amp; test</button><button class="go ghost" data-act="exclearkey" data-ex="' + x + '"' + (k ? '' : ' disabled') + '>Remove</button></div>' +
+        (k ? '<button class="link" data-act="exrefreshkey" data-ex="' + x + '">Refresh balance</button>' : '') +
+        '<div id="xk_msg_' + x + '"></div></details>';
+    }
+    if (st.web) h += '<div class="fld"><label for="xk_rem">Remember keys on this device</label><span class="sw"><input type="checkbox" id="xk_rem" data-act="rememberkeys"' + (st.remember ? ' checked' : '') + '><i></i></span></div><p class="help">Remembering saves the keys in this browser’s storage, which any page on the same github.io address could read. Leave it off on a shared or untrusted site.</p>';
+    return h + '</div>';
+  }
+  function renderExMsg(x) {
+    const el = $('#xk_msg_' + x); if (!el) { if (st.sheet === 'settings') renderSettings(true); return; }
+    const m = st.exMsg[x];
+    el.innerHTML = m ? '<p class="keymsg ' + (m.pending ? '' : m.ok ? 'ok' : 'no') + '">' + (m.pending ? '<span class="spin"></span>' : '') + esc(m.msg) + '</p>' : '';
   }
   function renderKeyMsg() {
     const el = $('#keymsg'); if (!el) return;
@@ -2747,7 +3143,7 @@ function pageScript() {
     }
     else if (act === 'prep') {
       const r = st.res.find(x => x.id === st.detail);
-      if (!r || r.ex !== 'gate') return;
+      if (!r || (r.ex !== 'gate' && !st.S.paper)) return;
       const setup = st.strat === 'sweep' && r.sweep ? 'sweep' : 'trend';
       openModal('<h3><span class="spin"></span>Checking balance and price…</h3>', 'wait');
       st.waitPv = 'r' + Date.now().toString(36);
@@ -2766,6 +3162,20 @@ function pageScript() {
       openModal('<h3>Close ' + esc(sym(c)) + ' at market?</h3><p class="fine">This sends a market order on Gate that closes the whole position and cancels its TP/SL orders.</p><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go short" data-act="closenow" data-c="' + esc(c) + '">Close now</button></div>', 'ask');
     }
     else if (act === 'web') send({ a: 'open', id: st.detail });
+    else if (act === 'rememberkeys') { st.remember = !!t.checked; send({ a: 'remember', on: st.remember }); }
+    else if (act === 'paper') { closeSheet(); openSheet('paper'); renderPaper(); send({ a: 'paper' }); $('#sheet').scrollTop = 0; }
+    else if (act === 'paperclose') send({ a: 'paperClose', id: t.dataset.id });
+    else if (act === 'paperaskreset') openModal('<h3>Reset paper account?</h3><p class="fine">Closes all paper positions, clears the history and sets the balance back to ' + esc(fmt(st.S.paperStart, 0)) + ' USDT. No real money is involved.</p><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="paperreset" style="background:var(--acc)">Reset</button></div>', 'msg');
+    else if (act === 'paperreset') { closeModal(); send({ a: 'paperReset' }); }
+    else if (act === 'exsavekey') {
+      const x = t.dataset.ex, key = $('#xk_key_' + x).value.trim(), sec = $('#xk_sec_' + x).value.trim(), pas = $('#xk_pas_' + x) ? $('#xk_pas_' + x).value.trim() : '';
+      if (!key || !sec || (x === 'bitget' && !pas)) { st.exMsg[x] = { ok: false, msg: x === 'bitget' ? 'Paste the API key, secret and passphrase.' : 'Paste both the API key and the secret.' }; renderExMsg(x); return; }
+      st.exMsg[x] = { pending: true, msg: 'Testing with ' + XN[x] + '…' }; renderExMsg(x);
+      send({ a: 'exkey', ex: x, key, secret: sec, pass: pas });
+      $('#xk_sec_' + x).value = ''; if ($('#xk_pas_' + x)) $('#xk_pas_' + x).value = '';
+    }
+    else if (act === 'exrefreshkey') { st.exMsg[t.dataset.ex] = { pending: true, msg: 'Checking…' }; renderExMsg(t.dataset.ex); send({ a: 'exrefresh', ex: t.dataset.ex }); }
+    else if (act === 'exclearkey') { st.exMsg[t.dataset.ex] = null; send({ a: 'exclear', ex: t.dataset.ex }); }
     else if (act === 'savekeys') {
       const key = $('#k_key').value, sec = $('#k_sec').value;
       if (!key || !sec) { st.keyMsg = { ok: false, msg: 'Paste both the API key and the secret.' }; renderKeyMsg(); return; }
@@ -2897,6 +3307,7 @@ async function uiRescue() {
 // ---------------------------------------------------------------- entry point
 async function main() {
   ST.S = loadSettings();
+  ST.paper = paperLoad();
   if (config.runsInWidget) { await runWidget(); return; }
   await syncTime();
   const wv = new WebView();
@@ -2919,7 +3330,7 @@ async function main() {
 
 if (typeof __GR_TEST__ !== 'undefined') {
   __GR_TEST__.exports = {
-    sha512, hmacSha512, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
+    sha512, hmacSha512, sha256, hmacSha256, b64, exBalance, exConnect, exCreds, paperSize, paperCheck, paperPnl, paperOpen, paperClose, paperMsg, paperLoad, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
     roundStep, priceStr, stepDecimals, cleanSettings, parsePins, buildHTML, buildWidget, makeGate, scanMarket, ST, main, DEFAULTS,
     tfInd, tfSnap, trendSignal, sweepSetup, ofVerdict, aggregateBars, stepTrade, tradeR, simulate, btStats, loadHistory,
     ADP, normBase, splitId, enabledEx, histWindows, compactScan, streamMsg, maybeNotify, pollBook, handleAction, EXS, EXN, liteHTML, probeUI
