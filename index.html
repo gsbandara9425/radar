@@ -134,7 +134,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -165,12 +165,12 @@ const DEFAULTS = {
   notify: true, alertScore: 75,
   leverage: 5, riskPct: 1, maxMarginPct: 25, tpR: 2, slAtr: 1.2, maxSlipPct: 0.5,
   testnet: false, widgetN: 12, mode: 'trend', flow: true, btDays: 7, btCoins: 10, btMinScore: 60,
-  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
+  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
 };
 const LIMITS = {
   topN: [5, 80], minVolM: [0, 2000], refreshSec: [20, 900], minScore: [0, 100], alertScore: [30, 100],
   leverage: [1, 50], riskPct: [0.1, 5], maxMarginPct: [1, 90], tpR: [0.5, 6], slAtr: [0.5, 4],
-  maxSlipPct: [0.05, 2], widgetN: [3, 25], paperStart: [100, 1000000], btDays: [3, 14], btCoins: [3, 30], btMinScore: [30, 95]
+  maxSlipPct: [0.05, 2], widgetN: [3, 25], paperStart: [100, 1000000], autoMax: [1, 10], autoLev: [1, 50], autoMargin: [5, 100000], autoMinScore: [30, 95], autoOffset: [0, 2], autoExpire: [5, 240], btDays: [3, 14], btCoins: [3, 30], btMinScore: [30, 95]
 };
 
 // ---------------------------------------------------------------- utils
@@ -771,7 +771,7 @@ function sizeOrder(sig, spec, acct, S, price) {
 const ST = {
   S: null, wv: null, closed: false, outbox: [], scanning: false, nextScanAt: 0, nextAcctAt: 0, acctBusy: false,
   orderBusy: false, closeBusy: false, btBusy: false, of: {}, focus: null, bookBusy: false, nextBookAt: 0, posList: [], last: null,
-  paper: { bal: 1000, start: 1000, pos: [], hist: [] }, paperBusy: false, nextPaperAt: 0, paperPx: {}, candles: {}, markets: {}, offsetSec: 0, previews: {}, thr: {}, hostIdx: {}, bnPrem: null
+  paper: { bal: 1000, start: 1000, pos: [], ord: [], hist: [] }, autoMsg: '', paperBusy: false, nextPaperAt: 0, paperPx: {}, candles: {}, markets: {}, offsetSec: 0, previews: {}, thr: {}, hostIdx: {}, bnPrem: null
 };
 function fm() { return FileManager.local(); }
 function dataDir() { const f = fm(); const p = f.joinPath(f.documentsDirectory(), 'gate-radar'); if (!f.fileExists(p)) f.createDirectory(p, true); return p; }
@@ -794,6 +794,9 @@ function cleanSettings(s) {
   if (EXS.indexOf(out.btEx) < 0) out.btEx = 'gate';
   if (!EXS.some(ex => out[EX_KEY[ex]])) out.exGate = true;
   out.paperStart = Math.round(out.paperStart);
+  if (['all'].concat(EXS).indexOf(out.autoEx) < 0) out.autoEx = 'all';
+  if (['1m', '5m', '15m'].indexOf(out.autoTf) < 0) out.autoTf = '5m';
+  for (const k of ['autoMax', 'autoLev', 'autoExpire', 'autoMinScore']) out[k] = Math.round(out[k]);
   for (const k of ['topN', 'refreshSec', 'minScore', 'alertScore', 'leverage', 'widgetN', 'btDays', 'btCoins', 'btMinScore']) out[k] = Math.round(out[k]);
   return out;
 }
@@ -1292,6 +1295,7 @@ async function runScan() {
     post(scanMsg());
     post(streamMsg(res));
     maybeNotify(res.results);
+    try { if (autoPlace(res.results)) post(paperMsg()); else post(paperMsg()); } catch (e) { console.log('auto: ' + errMsg(e)); }
   } catch (e) {
     toast('Scan failed: ' + errMsg(e), 'error');
     post({ t: 'progress', d: 0, n: 0, phase: 'error' });
@@ -1363,11 +1367,11 @@ function detailMsg(c, tf) {
 const PAPER_SLIP = 0.0002;
 function paperLoad() {
   const p = readJSON('paper.json', null), start = ST.S.paperStart;
-  if (p && isFinite(p.bal) && Array.isArray(p.pos) && Array.isArray(p.hist)) return { bal: p.bal, start: num(p.start, start), pos: p.pos, hist: p.hist.slice(0, 200) };
-  return { bal: start, start, pos: [], hist: [] };
+  if (p && isFinite(p.bal) && Array.isArray(p.pos) && Array.isArray(p.hist)) return { bal: p.bal, start: num(p.start, start), pos: p.pos, ord: Array.isArray(p.ord) ? p.ord : [], hist: p.hist.slice(0, 200) };
+  return { bal: start, start, pos: [], ord: [], hist: [] };
 }
 function paperSave() { writeJSON('paper.json', ST.paper); }
-function paperMargin(P) { return P.pos.reduce((s, x) => s + x.margin, 0); }
+function paperMargin(P) { return P.pos.reduce((s, x) => s + x.margin, 0) + (P.ord || []).reduce((s, x) => s + x.margin, 0); }
 function paperAvail(P) { return Math.max(0, P.bal - paperMargin(P)); }
 // Same plan shape as sizeOrder so the confirm screen can be shared. Quantity is in coins, not contracts.
 function paperSize(sig, spec, S, price, avail, ex) {
@@ -1469,12 +1473,21 @@ function paperMsg() {
   const P = ST.paper, px = ST.paperPx || {};
   const pos = P.pos.map(p => { const last = px[p.id] || p.entry; return Object.assign({}, p, { last, upl: paperPnl(p, last) }); });
   const upl = pos.reduce((s, x) => s + x.upl, 0);
-  return { t: 'paper', bal: P.bal, start: P.start, avail: paperAvail(P), margin: paperMargin(P), upl, equity: P.bal + upl, pos, hist: P.hist.slice(0, 60), stats: paperStats(P) };
+  return { t: 'paper', ord: (P.ord || []).map(o => Object.assign({}, o)), auto: { on: !!ST.S.autoOn, ok: !!ST.S.paper, max: ST.S.autoMax, used: P.pos.length + (P.ord || []).length, msg: ST.autoMsg }, bal: P.bal, start: P.start, avail: paperAvail(P), margin: paperMargin(P), upl, equity: P.bal + upl, pos, hist: P.hist.slice(0, 60), stats: paperStats(P) };
 }
 async function paperTick() {
   ST.paperBusy = true;
   try {
     ST.paperPx = ST.paperPx || {};
+    for (const o of (ST.paper.ord || []).slice()) {
+      try {
+        if (Date.now() >= o.expireAt) { ST.paper.ord = ST.paper.ord.filter(x => x.id !== o.id); paperSave(); toast('Paper limit order expired: ' + o.dir + ' ' + o.b, 'ok'); continue; }
+        const lim = clamp(Math.ceil((Date.now() / 1000 - o.barT) / 60) + 3, 5, 600);
+        const bars = await ADP[o.ex].candles(o.c, '1m', lim);
+        const f = paperFillCheck(o, bars);
+        if (f) { const pos = paperFill(o, f.t); toast('Paper limit filled: ' + pos.dir + ' ' + pos.b + ' @ ' + priceStr(pos.entry, pos.tick), 'ok'); }
+      } catch (e) { console.log('paper order ' + o.id + ': ' + errMsg(e)); }
+    }
     for (const p of ST.paper.pos.slice()) {
       try {
         const lim = clamp(Math.ceil((Date.now() / 1000 - p.barT) / 60) + 3, 5, 600);
@@ -1488,6 +1501,77 @@ async function paperTick() {
     post(paperMsg());
   } finally { ST.paperBusy = false; ST.nextPaperAt = Date.now() + 10000; }
 }
+
+// ---- auto trading (paper): limit orders, max N open+pending
+function paperFillCheck(o, bars) {
+  for (const b of bars.slice().sort((a, z) => a.t - z.t)) {
+    if (b.t <= o.barT) continue;
+    if (o.d > 0 ? b.l <= o.limit : b.h >= o.limit) return { t: b.t };
+  }
+  return null;
+}
+function paperFill(o, barT) {
+  const P = ST.paper;
+  P.ord = P.ord.filter(x => x.id !== o.id);
+  const entry = o.limit, risk = Math.abs(entry - o.sl);
+  const pos = { id: o.id, ex: o.ex, c: o.c, b: o.b, d: o.d, dir: o.dir, entry, qty: o.qty, margin: o.margin, lev: o.lev, fr: o.fr, sl: o.sl, tp: o.tp,
+    risk: o.qty * risk + o.qty * entry * o.fr * 2, openedAt: Date.now(), barT, setup: o.setup, tick: o.tick, auto: true };
+  P.pos.push(pos);
+  paperSave();
+  return pos;
+}
+// Picks the best setups and places limit orders until open + pending reaches autoMax.
+function autoPlace(results) {
+  const S = ST.S, P = ST.paper;
+  if (!S.autoOn) { ST.autoMsg = ''; return 0; }
+  if (!S.paper) { ST.autoMsg = 'Auto trading runs in paper mode only. Turn Paper trading on in Settings.'; return 0; }
+  const used = () => P.pos.length + P.ord.length;
+  const free = S.autoMax - used();
+  if (free <= 0) { ST.autoMsg = 'Full: ' + used() + '/' + S.autoMax + ' trades. Waiting for one to close.'; return 0; }
+  const cands = [];
+  for (const r of results) {
+    if (S.autoEx !== 'all' && r.ex !== S.autoEx) continue;
+    const t = r.tfs && r.tfs[S.autoTf];
+    const opts = [{ setup: 'trend', d: r.d, score: r.score, slPct: r.plan && r.plan.slPct, tpPct: r.plan && r.plan.tpPct }];
+    if (r.sweep) opts.push({ setup: 'sweep', d: r.sweep.d, score: r.sweep.score, stop: r.sweep.stop });
+    for (const o of opts) {
+      if (!o.d || o.score < S.autoMinScore || !t || Math.sign(t.s) !== o.d || Math.abs(t.s) < 0.25) continue;
+      cands.push(Object.assign({ r }, o));
+    }
+  }
+  cands.sort((a, b) => b.score - a.score);
+  let placed = 0;
+  const taken = {};
+  for (const x of P.pos.concat(P.ord)) taken[(x.nb || x.b)] = 1;
+  for (const x of cands) {
+    if (placed >= free) break;
+    const r = x.r, key = r.nb || r.b || r.c;
+    if (taken[key] || taken[r.b]) continue;
+    const spec = specOf(r.ex, r.c) || {}, tick = spec.order_price_round || '0.0001';
+    const price = r.price, d = x.d;
+    let slPct = x.slPct, tpPct = x.tpPct;
+    if (x.setup === 'sweep') { slPct = (price - x.stop) * d / price; tpPct = slPct * S.tpR; }
+    if (!(slPct > 0) || slPct > 0.03) continue;
+    const lim = price * (1 - d * S.autoOffset / 100);
+    const sl = x.setup === 'sweep' ? x.stop : lim * (1 - d * slPct);
+    const slD = Math.abs(lim - sl) / lim, tp = lim * (1 + d * (x.setup === 'sweep' ? slD * S.tpR : tpPct));
+    const lev = Math.max(1, Math.min(S.autoLev, num(spec.leverage_max, 20)));
+    const liq = 1 / lev - num(spec.maintenance_rate, 0.005);
+    if (slD >= liq * 0.85) continue;
+    const margin = S.autoMargin, avail = paperAvail(P);
+    if (margin > avail) { ST.autoMsg = 'Not enough free paper balance for another ' + margin + ' USDT margin.'; break; }
+    const qty = parseFloat((margin * lev / lim).toPrecision(4));
+    if (!(qty > 0) || qty * lim < 5) continue;
+    const fr = num(spec.taker_fee_rate, 0.0005), now = Date.now();
+    P.ord.push({ id: r.ex + ':' + r.c, ex: r.ex, c: r.c, b: r.b || String(r.c).replace(/_?USDT$/, ''), nb: key, d, dir: d > 0 ? 'LONG' : 'SHORT', limit: lim, qty, margin: qty * lim / lev, lev, fr, sl, tp,
+      placedAt: now, expireAt: now + S.autoExpire * 60e3, barT: Math.floor(now / 60e3) * 60, setup: x.setup, tick, score: x.score });
+    taken[key] = 1; placed++;
+  }
+  ST.autoMsg = placed ? 'Placed ' + placed + ' limit order' + (placed > 1 ? 's' : '') + ' · ' + used() + '/' + S.autoMax + ' trades' : (cands.length ? 'No new setup fits right now · ' : 'No setup passes your filters · ') + used() + '/' + S.autoMax + ' trades';
+  if (placed) { paperSave(); toast('Auto: ' + placed + ' paper limit order' + (placed > 1 ? 's' : '') + ' placed', 'ok'); }
+  return placed;
+}
+function paperCancelOrder(id) { ST.paper.ord = ST.paper.ord.filter(x => x.id !== id); paperSave(); post(paperMsg()); }
 async function paperManualClose(id) {
   const p = ST.paper.pos.find(x => x.id === id);
   if (!p) throw new Error('Position not found');
@@ -1496,7 +1580,8 @@ async function paperManualClose(id) {
   post(paperMsg());
 }
 function paperReset() {
-  ST.paper = { bal: ST.S.paperStart, start: ST.S.paperStart, pos: [], hist: [] };
+  ST.autoMsg = '';
+  ST.paper = { bal: ST.S.paperStart, start: ST.S.paperStart, pos: [], ord: [], hist: [] };
   ST.paperPx = {};
   paperSave();
   post(paperMsg());
@@ -1860,6 +1945,7 @@ async function handleAction(a) {
       try { await paperManualClose(String(a.id)); } catch (e) { toast('Close failed: ' + errMsg(e), 'error'); }
       break;
     case 'paperReset': paperReset(); break;
+    case 'paperCancel': paperCancelOrder(String(a.id)); break;
     case 'settings': {
       const old = ST.S, raw = Object.assign({}, old, a.s || {});
       ST.S = cleanSettings(raw);
@@ -1925,7 +2011,7 @@ function tick() {
   const now = Date.now();
   if (ST.focus && !ST.bookBusy && now >= ST.nextBookAt) pollBook();
   if (!ST.scanning && now >= ST.nextScanAt) runScan();
-  if (ST.paper.pos.length && !ST.paperBusy && now >= ST.nextPaperAt) paperTick();
+  if ((ST.paper.pos.length || ST.paper.ord.length) && !ST.paperBusy && now >= ST.nextPaperAt) paperTick();
   if (!ST.acctBusy && now >= ST.nextAcctAt) {
     if (getKeys()) refreshAccount();
     else ST.nextAcctAt = now + 5000;
@@ -2147,6 +2233,7 @@ table.grid{width:100%;border-collapse:collapse;margin:10px 0;font-size:13.5px;ba
 .fld.wide{grid-template-columns:minmax(0,1fr)}
 .fld label{font-weight:600;font-size:14.5px}
 .fld small{grid-column:1/-1;color:var(--mut);font-size:12px}
+.fld select{width:100%;min-height:40px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font:16px -apple-system,system-ui,sans-serif;padding:0 10px}
 .fld input[type=number],.fld input[type=text],.fld input[type=password]{width:100%;min-height:40px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font:16px -apple-system,system-ui,sans-serif;padding:0 10px;text-align:right}
 .fld.wide input{text-align:left}
 .sw{position:relative;width:52px;height:32px;justify-self:end}
@@ -2959,6 +3046,13 @@ function pageScript() {
 
   // ---- settings + keys
   const FIELDS = [
+    ['Auto trading (paper)', [['autoOn', 'Auto trade', 'After every scan, places limit orders on the best setups. Only works while Paper trading is on, and only while the app is open.', 'bool'],
+      ['autoEx', 'Exchange', 'Which exchange to trade', 'sel:all=All exchanges,gate=Gate,binance=Binance,mexc=MEXC,bitget=Bitget'],
+      ['autoTf', 'Timeframe', 'This timeframe must agree with the trade direction', 'sel:1m=1m,5m=5m,15m=15m'],
+      ['autoLev', 'Leverage', 'x'], ['autoMargin', 'Margin per trade (USDT)', 'Position size = margin × leverage'],
+      ['autoMax', 'Max trades at once', 'Open + waiting limit orders. New ones are placed when below this.'],
+      ['autoMinScore', 'Min score', 'Only setups at or above this'], ['autoOffset', 'Limit pullback %', 'Limit is placed this far below (long) or above (short) the price'],
+      ['autoExpire', 'Cancel unfilled after (min)', 'Unfilled limit orders are cancelled']]],
     ['Mode', [['paper', 'Paper trading', 'Practice with virtual USDT on every exchange. While on, nothing real is ever sent.', 'bool'], ['paperStart', 'Paper starting balance (USDT)', 'Used by Reset in the Paper sheet']]],
     ['Exchanges to scan', [['exGate', 'Gate', 'Analysis + trading with your Gate key', 'bool'], ['exBinance', 'Binance', 'Analysis only', 'bool'],
       ['exMexc', 'MEXC', 'Analysis only', 'bool'], ['exBitget', 'Bitget', 'Analysis only', 'bool']]],
@@ -2976,6 +3070,7 @@ function pageScript() {
   ];
   function field(f) {
     const k = f[0], v = st.S[k], type = f[3] || 'num', lim = st.L[k] || [];
+    if (type.indexOf('sel:') === 0) return '<div class="fld"><label for="f_' + k + '">' + esc(f[1]) + '</label><select id="f_' + k + '" data-k="' + k + '">' + type.slice(4).split(',').map(o => { const p = o.split('='); return '<option value="' + p[0] + '"' + (String(v) === p[0] ? ' selected' : '') + '>' + esc(p[1]) + '</option>'; }).join('') + '</select>' + (f[2] ? '<p class="help">' + esc(f[2]) + '</p>' : '') + '</div>';
     if (type === 'bool') return '<div class="fld"><label for="f_' + k + '">' + esc(f[1]) + '</label><span class="sw"><input type="checkbox" id="f_' + k + '" data-k="' + k + '"' + (v ? ' checked' : '') + '><i></i></span>' + (f[2] ? '<small>' + esc(f[2]) + '</small>' : '') + '</div>';
     if (type === 'text') return '<div class="fld wide"><label for="f_' + k + '">' + esc(f[1]) + '</label><input type="text" id="f_' + k + '" data-k="' + k + '" value="' + esc(v) + '" autocapitalize="characters" autocomplete="off" spellcheck="false">' + (f[2] ? '<small>' + esc(f[2]) + '</small>' : '') + '</div>';
     return '<div class="fld"><label for="f_' + k + '">' + esc(f[1]) + '</label><input type="number" inputmode="decimal" id="f_' + k + '" data-k="' + k + '" value="' + esc(v) + '" min="' + esc(lim[0]) + '" max="' + esc(lim[1]) + '" step="any">' + (f[2] ? '<small>' + esc(f[2]) + '</small>' : '') + '</div>';
@@ -3013,6 +3108,12 @@ function pageScript() {
         '<div><b class="' + (x.upl >= 0 ? 'up' : 'dn') + '">' + sg(x.upl) + ' USDT</b> <span class="s">' + pct(roe, 1) + '</span></div></div>' +
         '<button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div>';
     }
+    for (const o of (p.ord || [])) {
+      h += '<div class="pos"><div><div class="t"><span class="dir ' + (o.d > 0 ? 'long' : 'short') + '">' + (o.d > 0 ? 'LONG' : 'SHORT') + '</span> ' + esc(o.b) + ' <span class="s">' + esc(XN[o.ex]) + ' · ' + esc(o.lev) + 'x · limit waiting</span></div>' +
+        '<div class="s">Limit ' + esc(priceTxt(o.limit, o.tick)) + ' · SL ' + esc(priceTxt(o.sl, o.tick)) + ' · TP ' + esc(priceTxt(o.tp, o.tick)) + ' · margin ' + fmt(o.margin, 1) + '</div></div>' +
+        '<button class="btn-s" data-act="paperCancel" data-id="' + esc(o.id) + '">Cancel</button></div>';
+    }
+    if (p.auto && p.auto.on) h += '<div class="s" style="margin-top:6px">🤖 Auto ' + (p.auto.ok ? 'on' : 'paused') + ' · ' + esc(p.auto.msg || 'waiting for the next scan') + '</div>';
     h += '<div class="row" style="margin-top:8px"><div class="s">' + (p.stats.n ? p.stats.n + ' closed · win ' + Math.round(p.stats.rate * 100) + '% · ' + sg(p.stats.pnl) + ' USDT' : 'No closed paper trades yet') + '</div><button class="btn-s" data-act="paper">History</button></div>';
     el.innerHTML = h;
   }
@@ -3164,6 +3265,7 @@ function pageScript() {
     else if (act === 'web') send({ a: 'open', id: st.detail });
     else if (act === 'rememberkeys') { st.remember = !!t.checked; send({ a: 'remember', on: st.remember }); }
     else if (act === 'paper') { closeSheet(); openSheet('paper'); renderPaper(); send({ a: 'paper' }); $('#sheet').scrollTop = 0; }
+    else if (act === 'paperCancel') send({ a: 'paperCancel', id: t.dataset.id });
     else if (act === 'paperclose') send({ a: 'paperClose', id: t.dataset.id });
     else if (act === 'paperaskreset') openModal('<h3>Reset paper account?</h3><p class="fine">Closes all paper positions, clears the history and sets the balance back to ' + esc(fmt(st.S.paperStart, 0)) + ' USDT. No real money is involved.</p><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="paperreset" style="background:var(--acc)">Reset</button></div>', 'msg');
     else if (act === 'paperreset') { closeModal(); send({ a: 'paperReset' }); }
@@ -3330,7 +3432,7 @@ async function main() {
 
 if (typeof __GR_TEST__ !== 'undefined') {
   __GR_TEST__.exports = {
-    sha512, hmacSha512, sha256, hmacSha256, b64, exBalance, exConnect, exCreds, paperSize, paperCheck, paperPnl, paperOpen, paperClose, paperMsg, paperLoad, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
+    sha512, hmacSha512, sha256, hmacSha256, b64, exBalance, exConnect, exCreds, paperSize, paperCheck, autoPlace, paperFillCheck, paperFill, paperPnl, paperOpen, paperClose, paperMsg, paperLoad, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
     roundStep, priceStr, stepDecimals, cleanSettings, parsePins, buildHTML, buildWidget, makeGate, scanMarket, ST, main, DEFAULTS,
     tfInd, tfSnap, trendSignal, sweepSetup, ofVerdict, aggregateBars, stepTrade, tradeR, simulate, btStats, loadHistory,
     ADP, normBase, splitId, enabledEx, histWindows, compactScan, streamMsg, maybeNotify, pollBook, handleAction, EXS, EXN, liteHTML, probeUI
