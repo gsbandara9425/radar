@@ -134,7 +134,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -165,12 +165,12 @@ const DEFAULTS = {
   notify: true, alertScore: 75,
   leverage: 5, riskPct: 1, maxMarginPct: 25, tpR: 2, slAtr: 1.2, maxSlipPct: 0.5,
   testnet: false, widgetN: 12, mode: 'trend', flow: true, btDays: 7, btCoins: 10, btMinScore: 60,
-  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
+  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, autoStopPct: 5, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
 };
 const LIMITS = {
   topN: [5, 80], minVolM: [0, 2000], refreshSec: [20, 900], minScore: [0, 100], alertScore: [30, 100],
   leverage: [1, 50], riskPct: [0.1, 5], maxMarginPct: [1, 90], tpR: [0.5, 6], slAtr: [0.5, 4],
-  maxSlipPct: [0.05, 2], widgetN: [3, 25], paperStart: [100, 1000000], autoMax: [1, 10], autoLev: [1, 50], autoMargin: [5, 100000], autoMinScore: [30, 95], autoOffset: [0, 2], autoExpire: [5, 240], btDays: [3, 14], btCoins: [3, 30], btMinScore: [30, 95]
+  maxSlipPct: [0.05, 2], widgetN: [3, 25], paperStart: [100, 1000000], autoMax: [1, 10], autoLev: [1, 50], autoMargin: [5, 100000], autoMinScore: [30, 95], autoOffset: [0, 2], autoExpire: [5, 240], autoStopPct: [1, 50], btDays: [3, 14], btCoins: [3, 30], btMinScore: [30, 95]
 };
 
 // ---------------------------------------------------------------- utils
@@ -1276,7 +1276,7 @@ function initMsg() {
   const k = getKeys();
   return {
     t: 'init', v: APP_VERSION, web: WEB, S: ST.S, L: LIMITS, D: DEFAULTS, hasKeys: !!k, EX: EXS.map(id => ({ id, name: EXN[id], key: EX_KEY[id] })),
-    keyHint: k ? k.key.slice(0, 4) + '...' + k.key.slice(-4) : '', testnet: ST.S.testnet, exKeys: exKeyState(), remember: typeof Keychain.remember === 'function' ? !!Keychain.remembered() : false
+    keyHint: k ? k.key.slice(0, 4) + '...' + k.key.slice(-4) : '', testnet: ST.S.testnet, autoLive: !!ST.autoLive, autoLiveMsg: ST.autoLiveMsg || '', exKeys: exKeyState(), remember: typeof Keychain.remember === 'function' ? !!Keychain.remembered() : false
   };
 }
 function scanMsg() { return ST.last ? { t: 'scan', at: ST.last.at, results: ST.last.results, stats: ST.last.stats } : null; }
@@ -1295,7 +1295,8 @@ async function runScan() {
     post(scanMsg());
     post(streamMsg(res));
     maybeNotify(res.results);
-    try { if (autoPlace(res.results)) post(paperMsg()); else post(paperMsg()); } catch (e) { console.log('auto: ' + errMsg(e)); }
+    try { autoPlace(res.results); post(paperMsg()); } catch (e) { console.log('auto: ' + errMsg(e)); }
+    if (ST.autoLive) liveAuto(res.results).catch(e => console.log('liveAuto: ' + errMsg(e)));
   } catch (e) {
     toast('Scan failed: ' + errMsg(e), 'error');
     post({ t: 'progress', d: 0, n: 0, phase: 'error' });
@@ -1520,15 +1521,8 @@ function paperFill(o, barT) {
   paperSave();
   return pos;
 }
-// Picks the best setups and places limit orders until open + pending reaches autoMax.
-function autoPlace(results) {
-  const S = ST.S, P = ST.paper;
-  if (!S.autoOn) { ST.autoMsg = ''; return 0; }
-  if (!S.paper) { ST.autoMsg = 'Auto trading runs in paper mode only. Turn Paper trading on in Settings.'; return 0; }
-  const used = () => P.pos.length + P.ord.length;
-  const free = S.autoMax - used();
-  if (free <= 0) { ST.autoMsg = 'Full: ' + used() + '/' + S.autoMax + ' trades. Waiting for one to close.'; return 0; }
-  const cands = [];
+function autoCands(results, over) {
+  const S = Object.assign({}, ST.S, over || {}), cands = [];
   for (const r of results) {
     if (S.autoEx !== 'all' && r.ex !== S.autoEx) continue;
     const t = r.tfs && r.tfs[S.autoTf];
@@ -1539,7 +1533,17 @@ function autoPlace(results) {
       cands.push(Object.assign({ r }, o));
     }
   }
-  cands.sort((a, b) => b.score - a.score);
+  return cands.sort((a, b) => b.score - a.score);
+}
+// Picks the best setups and places limit orders until open + pending reaches autoMax.
+function autoPlace(results) {
+  const S = ST.S, P = ST.paper;
+  if (!S.autoOn) { ST.autoMsg = ''; return 0; }
+  if (!S.paper) { ST.autoMsg = 'Auto trading runs in paper mode only. Turn Paper trading on in Settings.'; return 0; }
+  const used = () => P.pos.length + P.ord.length;
+  const free = S.autoMax - used();
+  if (free <= 0) { ST.autoMsg = 'Full: ' + used() + '/' + S.autoMax + ' trades. Waiting for one to close.'; return 0; }
+  const cands = autoCands(results, S);
   let placed = 0;
   const taken = {};
   for (const x of P.pos.concat(P.ord)) taken[(x.nb || x.b)] = 1;
@@ -1571,6 +1575,82 @@ function autoPlace(results) {
   if (placed) { paperSave(); toast('Auto: ' + placed + ' paper limit order' + (placed > 1 ? 's' : '') + ' placed', 'ok'); }
   return placed;
 }
+
+// ---------------------------------------------------------------- real auto trading (Gate only, armed per session)
+function autoLiveMsg() { return { t: 'autolive', on: !!ST.autoLive, msg: ST.autoLiveMsg || '', base: ST.autoBase || 0 }; }
+function autoStop(msg) {
+  const was = ST.autoLive;
+  ST.autoLive = false; ST.autoLiveMsg = msg;
+  post(autoLiveMsg());
+  if (was) {
+    toast('Real auto trading stopped: ' + msg, 'error');
+    try { const n = new Notification(); n.title = 'Gate Radar: auto trading STOPPED'; n.body = msg; n.sound = 'failure'; n.threadIdentifier = 'gate-radar'; Promise.resolve(n.schedule()).catch(() => {}); } catch (e) { console.log('notify: ' + errMsg(e)); }
+  }
+}
+async function autoArm(on, word) {
+  if (!on) { autoStop('Stopped by you.'); ST.autoLiveMsg = 'Off'; post(autoLiveMsg()); return; }
+  if (WEB) throw new Error('Real trading is not available in the Safari version.');
+  if (ST.S.paper) throw new Error('Turn Paper trading OFF first, then arm real auto trading.');
+  if (String(word).trim().toUpperCase() !== 'AUTO') throw new Error('Type AUTO to confirm.');
+  const g = privateClient(), a = await g.get('/futures/' + SETTLE + '/accounts');
+  if (modeInfo(a).dual) throw new Error('Set your Gate futures position mode to One-way first.');
+  const acct = slimAccount(a);
+  if (!(acct.avail > 0)) throw new Error('No available USDT in your futures account.');
+  if (ST.S.autoMargin > acct.avail * 0.25) throw new Error('Margin per trade (' + ST.S.autoMargin + ') is more than 25% of your free balance (' + fmtNum(acct.avail, 2) + '). Lower it in Settings.');
+  ST.autoLive = true; ST.autoBase = acct.total; ST.autoFails = 0;
+  ST.autoLiveMsg = 'ON (' + (ST.S.testnet ? 'testnet' : 'REAL money') + '). Starts with the next scan. Stops at -' + ST.S.autoStopPct + '% equity.';
+  post(autoLiveMsg());
+  ST.nextScanAt = 0;
+}
+async function liveAuto(results) {
+  const S = ST.S;
+  if (!ST.autoLive || ST.autoBusy) return;
+  if (WEB || S.paper) { autoStop('Mode changed (paper or browser).'); return; }
+  ST.autoBusy = true;
+  try {
+    const g = privateClient(), base = '/futures/' + SETTLE;
+    const r = await Promise.all([g.get(base + '/accounts'), g.get(base + '/positions', { holding: 'true' }), g.get(base + '/price_orders', { status: 'open' })]);
+    const acct = slimAccount(r[0]);
+    if (modeInfo(r[0]).dual) { autoStop('Gate position mode is not One-way.'); return; }
+    if (ST.autoBase > 0 && acct.total <= ST.autoBase * (1 - S.autoStopPct / 100)) { autoStop('Equity fell ' + S.autoStopPct + '% from ' + fmtNum(ST.autoBase, 2) + ' to ' + fmtNum(acct.total, 2) + ' USDT.'); return; }
+    const pos = slimPositions(r[1], r[2]);
+    const bare = pos.filter(p => !p.sl.length);
+    if (bare.length) { autoStop(bare[0].c.replace('_USDT', '') + ' has no stop-loss on Gate. Add one or close it, then arm again.'); return; }
+    const held = {};
+    pos.forEach(p => { held[p.c] = 1; });
+    let free = S.autoMax - pos.length;
+    if (S.autoMargin > acct.avail * 0.25) { ST.autoLiveMsg = 'Waiting: margin per trade is over 25% of free balance (' + fmtNum(acct.avail, 2) + ').'; post(autoLiveMsg()); return; }
+    if (free <= 0) { ST.autoLiveMsg = 'ON · full ' + pos.length + '/' + S.autoMax + ' trades. Waiting for one to close.'; post(autoLiveMsg()); return; }
+    const cands = autoCands(results.filter(x => x.ex === 'gate' && !held[x.c]), { autoEx: 'gate' });
+    const Sa = Object.assign({}, S, { leverage: S.autoLev, riskPct: 100, maxMarginPct: S.autoMargin / Math.max(acct.avail, 1) * 100 });
+    let placed = 0;
+    for (const x of cands) {
+      if (free <= 0 || !ST.autoLive) break;
+      if (held[x.r.c]) continue;
+      let pid;
+      try { pid = await doPreview(x.r.id, 'auto', x.setup, Sa, true); } catch (e) { console.log('auto preview ' + x.r.c + ': ' + errMsg(e)); continue; }
+      const pv = ST.previews[pid];
+      if (!pv || pv.plan.errors.length) continue;
+      if (pv.plan.maxLoss > acct.total * S.riskPct / 100 * 1.25) continue;
+      await doOrder(pid, true);
+      const done = ST.lastDone || {};
+      if (done.opened) { placed++; free--; held[x.r.c] = 1; ST.autoFails = 0; }
+      else ST.autoFails = (ST.autoFails || 0) + 1;
+      if (done.needClose) {
+        try { await doClose(x.r.c); } catch (e) { console.log('auto close: ' + errMsg(e)); }
+        autoStop(x.r.c.replace('_USDT', '') + ' opened without a confirmed stop-loss. I tried to close it - check Gate now.');
+        return;
+      }
+      if (ST.autoFails >= 3) { autoStop('3 orders in a row failed.'); return; }
+    }
+    ST.autoLiveMsg = 'ON · ' + (pos.length + placed) + '/' + S.autoMax + ' trades' + (placed ? ' · opened ' + placed + ' now' : cands.length ? ' · no setup fit this time' : ' · no setup passes your filters');
+    post(autoLiveMsg());
+  } catch (e) {
+    ST.autoFails = (ST.autoFails || 0) + 1;
+    ST.autoLiveMsg = 'ON · last check failed: ' + errMsg(e);
+    if (ST.autoFails >= 3) autoStop('Checks keep failing: ' + errMsg(e)); else post(autoLiveMsg());
+  } finally { ST.autoBusy = false; ST.nextAcctAt = 0; }
+}
 function paperCancelOrder(id) { ST.paper.ord = ST.paper.ord.filter(x => x.id !== id); paperSave(); post(paperMsg()); }
 async function paperManualClose(id) {
   const p = ST.paper.pos.find(x => x.id === id);
@@ -1589,7 +1669,7 @@ function paperReset() {
 }
 
 function firstTicker(x) { return Array.isArray(x) ? x[0] : x; }
-async function doPreview(id, rid, setup) {
+async function doPreview(id, rid, setup, Sov, capture) {
   const pid0 = splitId(id);
   if (!pid0) throw new Error('Unknown coin - refresh and try again');
   if (!ST.S.paper && pid0.ex !== 'gate') throw new Error('Real orders from this app go to Gate only. ' + EXN[pid0.ex] + ' is analysis-only here.');
@@ -1618,7 +1698,7 @@ async function doPreview(id, rid, setup) {
     if (!(slPct > 0)) throw new Error('Price is already past the sweep stop (' + sw.slS + ') - the setup failed.');
     basis = { c, d: sw.d, plan: { slPct, tpPct: slPct * ST.S.tpR } };
   }
-  const plan = sizeOrder(basis, spec, acct, ST.S, price);
+  const plan = sizeOrder(basis, spec, acct, Sov || ST.S, price);
   if (isSw && plan.slPct > 0.015) plan.errors.push('Price moved away from the sweep: the stop is now ' + (plan.slPct * 100).toFixed(2) + '% away, too wide for this setup.');
   if (isSw) {
     const slip = Math.min(ST.S.maxSlipPct / 100, 0.25 * plan.slPct), tk2 = spec.order_price_round || '0.0001';
@@ -1634,10 +1714,11 @@ async function doPreview(id, rid, setup) {
   const pid = 'p' + now.toString(36) + Math.random().toString(36).slice(2, 6);
   const dir = basis.d > 0 ? 'LONG' : 'SHORT';
   ST.previews[pid] = { at: now, c, d: basis.d, dir, plan, spec, setup: isSw ? 'sweep' : 'trend', stop };
+  if (capture) return pid;
   post({ t: 'preview', pid, rid, c, dir, setup: isSw ? 'sweep' : 'trend', plan: Object.assign({}, plan), testnet: ST.S.testnet });
 }
 function unclear(e) { return e && (e.label === 'NETWORK' || !(e.status >= 400 && e.status < 500)); }
-async function doOrder(pid) {
+async function doOrder(pid, silent) {
   const pv = ST.previews[pid];
   delete ST.previews[pid];
   if (!pv) throw new Error('This preview expired - prepare the order again');
@@ -1653,7 +1734,7 @@ async function doOrder(pid) {
   if (ST.orderBusy) throw new Error('Another order is still running');
   ST.orderBusy = true;
   const steps = [];
-  const step = (ok, text) => { steps.push({ ok, text }); post({ t: 'orderStep', pid, steps: steps.slice() }); };
+  const step = (ok, text) => { steps.push({ ok, text }); if (!silent) post({ t: 'orderStep', pid, steps: steps.slice() }); };
   const c = pv.c, d = pv.d, spec = pv.spec, P = pv.plan, tick = spec.order_price_round || '0.0001';
   const base = '/futures/' + SETTLE;
   let opened = false, slOk = false, unknown = false;
@@ -1735,8 +1816,9 @@ async function doOrder(pid) {
     ST.orderBusy = false;
     ST.nextAcctAt = 0;
     const done = { t: 'orderDone', pid, c, ok: opened && slOk, opened, unknown, needClose: (opened && !slOk) || unknown, steps: steps.slice() };
-    post(done);
-    if (ST.closed) notifyOrderResult(done);
+    ST.lastDone = done;
+    if (silent) notifyOrderResult(done);
+    else { post(done); if (ST.closed) notifyOrderResult(done); }
   }
 }
 function notifyOrderResult(r) {
@@ -1945,6 +2027,9 @@ async function handleAction(a) {
       try { await paperManualClose(String(a.id)); } catch (e) { toast('Close failed: ' + errMsg(e), 'error'); }
       break;
     case 'paperReset': paperReset(); break;
+    case 'autolive':
+      try { await autoArm(!!a.on, a.word); } catch (e) { post({ t: 'autolive', on: false, msg: errMsg(e), err: true }); }
+      break;
     case 'paperCancel': paperCancelOrder(String(a.id)); break;
     case 'settings': {
       const old = ST.S, raw = Object.assign({}, old, a.s || {});
@@ -2345,7 +2430,7 @@ function pageScript() {
     keys: false, hint: '', test: false, acct: null, acctErr: '', pos: [], mode: null, acctLoaded: false,
     detail: null, tf: '5m', chart: null, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
     strat: 'trend', first: true, of: {}, book: {}, meta: {}, flowOn: true,
-    paper: null, exKeys: {}, exMsg: {}, remember: false,
+    autoLive: false, autoLiveMsg: '', paper: null, exKeys: {}, exMsg: {}, remember: false,
     bt: null, btProg: null, btBusy: false, btCfg: { ex: 'gate', days: 7, coins: 10, min: 60 }
   };
   const EXO = ['gate', 'binance', 'mexc', 'bitget'];
@@ -2534,7 +2619,7 @@ function pageScript() {
   function onMsg(m) {
     switch (m.t) {
       case 'init':
-        st.S = m.S || {}; st.L = m.L || {}; st.v = m.v || ''; st.web = !!m.web; st.keys = !!m.hasKeys; st.exKeys = m.exKeys || {}; st.remember = !!m.remember;
+        st.S = m.S || {}; st.L = m.L || {}; st.v = m.v || ''; st.web = !!m.web; st.keys = !!m.hasKeys; st.exKeys = m.exKeys || {}; st.autoLive = !!m.autoLive; st.autoLiveMsg = m.autoLiveMsg || ''; st.remember = !!m.remember;
       if (st.web) { const f = $('.foot'); if (f) f.innerHTML = f.innerHTML.replace('Orders from this app go to Gate only.', 'This version is analysis only.'); } st.hint = m.keyHint || ''; st.test = !!m.testnet;
         if (st.first) {
           st.first = false; st.strat = st.S.mode === 'sweep' ? 'sweep' : 'trend';
@@ -2585,6 +2670,7 @@ function pageScript() {
       case 'btProgress': st.btBusy = true; st.btProg = m; if (st.sheet === 'bt') renderBtOut(); break;
       case 'bt': st.btBusy = false; st.btProg = null; st.bt = m; if (st.sheet === 'bt') renderBtOut(); break;
       case 'paper': st.paper = m; if (st.S.paper || m.pos.length) renderAcct(); if (st.sheet === 'paper') renderPaper(); break;
+      case 'autolive': st.autoLive = !!m.on; st.autoLiveMsg = m.msg || ''; renderMode(); const ae = $('#al_msg'); if (ae) ae.textContent = st.autoLiveMsg; if (m.err) toast(m.msg, 'error'); if (st.sheet === 'settings') renderSettings(); break;
       case 'exkey': st.exMsg[m.ex] = m; renderExMsg(m.ex); break;
       case 'toast': toast(m.text, m.level); break;
       case 'alert': toast((m.title || '') + (m.body ? '\n' + m.body : ''), 'alert'); beep(); break;
@@ -2595,7 +2681,7 @@ function pageScript() {
   function renderMode() {
     const b = $('#mode');
     const pp = !!st.S.paper;
-    b.textContent = pp ? 'PAPER' : st.web ? 'ANALYSIS' : st.test ? 'TESTNET' : 'LIVE';
+    b.textContent = pp ? 'PAPER' : st.web ? 'ANALYSIS' : (st.test ? 'TESTNET' : 'LIVE') + (st.autoLive ? ' · AUTO' : '');
     b.className = 'badge ' + (pp || st.web || st.test ? 'test' : 'live');
     const on = exOn();
     $('#sub').textContent = (on.length > 1 ? on.length + ' exchanges' : (XN[on[0]] || 'Gate') + ' futures') + ' · 1m 5m 15m';
@@ -3046,13 +3132,14 @@ function pageScript() {
 
   // ---- settings + keys
   const FIELDS = [
-    ['Auto trading (paper)', [['autoOn', 'Auto trade', 'After every scan, places limit orders on the best setups. Only works while Paper trading is on, and only while the app is open.', 'bool'],
+    ['Auto trading (paper)', [['autoOn', 'Auto trade (paper)', 'Paper mode: places limit orders on the best setups after each scan, while the app is open. Real auto trading is armed separately below.', 'bool'],
       ['autoEx', 'Exchange', 'Which exchange to trade', 'sel:all=All exchanges,gate=Gate,binance=Binance,mexc=MEXC,bitget=Bitget'],
       ['autoTf', 'Timeframe', 'This timeframe must agree with the trade direction', 'sel:1m=1m,5m=5m,15m=15m'],
       ['autoLev', 'Leverage', 'x'], ['autoMargin', 'Margin per trade (USDT)', 'Position size = margin × leverage'],
       ['autoMax', 'Max trades at once', 'Open + waiting limit orders. New ones are placed when below this.'],
       ['autoMinScore', 'Min score', 'Only setups at or above this'], ['autoOffset', 'Limit pullback %', 'Limit is placed this far below (long) or above (short) the price'],
-      ['autoExpire', 'Cancel unfilled after (min)', 'Unfilled limit orders are cancelled']]],
+      ['autoExpire', 'Cancel unfilled after (min)', 'Paper only: unfilled limit orders are cancelled'],
+      ['autoStopPct', 'Stop if equity falls (%)', 'Real auto trading switches itself off at this loss']]],
     ['Mode', [['paper', 'Paper trading', 'Practice with virtual USDT on every exchange. While on, nothing real is ever sent.', 'bool'], ['paperStart', 'Paper starting balance (USDT)', 'Used by Reset in the Paper sheet']]],
     ['Exchanges to scan', [['exGate', 'Gate', 'Analysis + trading with your Gate key', 'bool'], ['exBinance', 'Binance', 'Analysis only', 'bool'],
       ['exMexc', 'MEXC', 'Analysis only', 'bool'], ['exBitget', 'Bitget', 'Analysis only', 'bool']]],
@@ -3086,7 +3173,7 @@ function pageScript() {
       '<div class="two"><button class="go" data-act="savekeys">Save &amp; test</button><button class="go ghost" data-act="clearkeys"' + (st.keys ? '' : ' disabled') + '>Remove</button></div>' +
       '<div id="keymsg"></div>' +
       '<p class="help">Gate → Profile → API Management → Create API Key → APIv4. Account type: Classic (or Testnet for practice). Permission: <b>Perpetual Futures → Read and write</b> only. Never enable withdrawals. Keys without an IP whitelist expire after 90 days. The key stays in this iPhone’s Keychain and is only sent to Gate. Binance, MEXC and Bitget need no key: their market data is public.</p></div>') +
-      exKeysHTML() +
+      exKeysHTML() + autoLiveHTML() +
       FIELDS.map(g => '<h4>' + g[0] + '</h4>' + g[1].map(field).join('')).join('') +
       '<button class="go" data-act="savesettings" style="background:var(--acc)">Save settings</button>' +
       (st.web ? '<p class="help">Gate Radar ' + esc(st.v) + ' · Safari version. Settings are saved in this browser. It scans only while the app is open on screen (the screen stays awake) and alerts appear inside the app with a beep.</p></div>' : '<p class="help">Gate Radar ' + esc(st.v) + ' scans only while it is open on screen. The Home Screen widget refreshes when iOS allows (often every 15–30 minutes).</p></div>');
@@ -3157,6 +3244,14 @@ function pageScript() {
     }
     if (st.web) h += '<div class="fld"><label for="xk_rem">Remember keys on this device</label><span class="sw"><input type="checkbox" id="xk_rem" data-act="rememberkeys"' + (st.remember ? ' checked' : '') + '><i></i></span></div><p class="help">Remembering saves the keys in this browser’s storage, which any page on the same github.io address could read. Leave it off on a shared or untrusted site.</p>';
     return h + '</div>';
+  }
+  function autoLiveHTML() {
+    if (st.web) return '';
+    let h = '<h4>Real auto trading (Gate)</h4><div class="keybox">';
+    if (st.S.paper) return h + '<p class="help">To trade real money automatically: turn <b>Paper trading</b> OFF, connect your Gate key, set the Auto trade options, then arm it here.</p></div>';
+    h += '<p class="help"><b>' + (st.autoLive ? '🤖 Armed.' : 'Off.') + '</b> <span id="al_msg">' + esc(st.autoLiveMsg || '') + '</span></p>';
+    h += st.autoLive ? '<button class="go short" data-act="autolivestop">Stop auto trading now</button>' : '<button class="go" data-act="autolivearm">Arm real auto trading…</button>';
+    return h + '<p class="help">Entries are limit orders (immediate-or-cancel, price-capped), each with a stop-loss and take-profit set right after the fill. Arming lasts only while the app is open and is switched off if you close the app. It stops itself if equity drops by the “Stop if equity falls” %, or if a position has no stop-loss.</p></div>';
   }
   function renderExMsg(x) {
     const el = $('#xk_msg_' + x); if (!el) { if (st.sheet === 'settings') renderSettings(true); return; }
@@ -3265,6 +3360,9 @@ function pageScript() {
     else if (act === 'web') send({ a: 'open', id: st.detail });
     else if (act === 'rememberkeys') { st.remember = !!t.checked; send({ a: 'remember', on: st.remember }); }
     else if (act === 'paper') { closeSheet(); openSheet('paper'); renderPaper(); send({ a: 'paper' }); $('#sheet').scrollTop = 0; }
+    else if (act === 'autolivearm') openModal('<h3>Arm real auto trading?</h3><p class="fine">The app will open REAL ' + (st.test ? 'testnet ' : '') + 'positions on Gate by itself after each scan: up to ' + esc(st.S.autoMax) + ' at once, ' + esc(st.S.autoMargin) + ' USDT margin each at ' + esc(st.S.autoLev) + 'x, using the ' + esc(st.S.autoTf) + ' timeframe. Each trade has a stop-loss, but stops can slip and you can lose money, up to the stop-out of ' + esc(st.S.autoStopPct) + '% of equity. Not financial advice. Try it on Testnet first.</p><input id="al_word" placeholder="Type AUTO to confirm" autocomplete="off" autocapitalize="characters"><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="autoliveconfirm">Arm</button></div>', 'msg');
+    else if (act === 'autoliveconfirm') { const w = $('#al_word').value; closeModal(); send({ a: 'autolive', on: true, word: w }); }
+    else if (act === 'autolivestop') send({ a: 'autolive', on: false });
     else if (act === 'paperCancel') send({ a: 'paperCancel', id: t.dataset.id });
     else if (act === 'paperclose') send({ a: 'paperClose', id: t.dataset.id });
     else if (act === 'paperaskreset') openModal('<h3>Reset paper account?</h3><p class="fine">Closes all paper positions, clears the history and sets the balance back to ' + esc(fmt(st.S.paperStart, 0)) + ' USDT. No real money is involved.</p><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="paperreset" style="background:var(--acc)">Reset</button></div>', 'msg');
@@ -3432,7 +3530,7 @@ async function main() {
 
 if (typeof __GR_TEST__ !== 'undefined') {
   __GR_TEST__.exports = {
-    sha512, hmacSha512, sha256, hmacSha256, b64, exBalance, exConnect, exCreds, paperSize, paperCheck, autoPlace, paperFillCheck, paperFill, paperPnl, paperOpen, paperClose, paperMsg, paperLoad, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
+    sha512, hmacSha512, sha256, hmacSha256, b64, exBalance, exConnect, exCreds, paperSize, paperCheck, autoPlace, autoCands, liveAuto, autoArm, autoStop, doPreview, doOrder, paperFillCheck, paperFill, paperPnl, paperOpen, paperClose, paperMsg, paperLoad, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
     roundStep, priceStr, stepDecimals, cleanSettings, parsePins, buildHTML, buildWidget, makeGate, scanMarket, ST, main, DEFAULTS,
     tfInd, tfSnap, trendSignal, sweepSetup, ofVerdict, aggregateBars, stepTrade, tradeR, simulate, btStats, loadHistory,
     ADP, normBase, splitId, enabledEx, histWindows, compactScan, streamMsg, maybeNotify, pollBook, handleAction, EXS, EXN, liteHTML, probeUI
