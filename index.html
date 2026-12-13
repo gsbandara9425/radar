@@ -134,7 +134,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -165,7 +165,7 @@ const DEFAULTS = {
   notify: true, alertScore: 75,
   leverage: 5, riskPct: 1, maxMarginPct: 25, tpR: 2, slAtr: 1.2, maxSlipPct: 0.5,
   testnet: false, widgetN: 12, mode: 'trend', flow: true, btDays: 7, btCoins: 10, btMinScore: 60,
-  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, autoStopPct: 5, trailMode: 'be', trailAt: 1, trailDist: 1, partialPct: 50, partialAt: 1, autoCool: 60, autoRest: false, realEx: 'gate', pulseOn: true, pulseMove: 1.2, pulseMin: 30, btcFilter: 'off', fundMax: 0.1, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
+  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, autoStopPct: 5, trailMode: 'be', trailAt: 1, trailDist: 1, partialPct: 50, partialAt: 1, autoCool: 60, autoRest: false, realEx: 'gate', heatMode: 'c15', heatOn: true, pulseOn: true, pulseMove: 1.2, pulseMin: 30, btcFilter: 'off', fundMax: 0.1, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
 };
 const LIMITS = {
   topN: [5, 80], minVolM: [0, 2000], refreshSec: [20, 900], minScore: [0, 100], alertScore: [30, 100],
@@ -576,8 +576,9 @@ function evaluateCoin(contract, data, tk, spec, S, of) {
       vr: +a.vRatio.toFixed(2), atr: +(a.atr / price * 100).toFixed(3), mh: Math.sign(a.macdHist), ms: Math.sign(a.macdSlope)
     };
   }
+  const c5 = data['5m'].c, ref15 = c5[c5.length - 4];
   return Object.assign({
-    c: contract, price, priceS: priceStr(price, tick), chg: num(tk.change_percentage),
+    c: contract, price, priceS: priceStr(price, tick), chg: num(tk.change_percentage), c15: ref15 > 0 ? +((price / ref15 - 1) * 100).toFixed(3) : 0,
     vol: num(tk.volume_24h_quote) || num(tk.volume_24h_settle), fr: num(tk.funding_rate), tfs, sweep: sw, atr1: A['1m'].atr / price
   }, t);
 }
@@ -803,6 +804,7 @@ function cleanSettings(s) {
   if (['off', 'be', 'trail'].indexOf(out.trailMode) < 0) out.trailMode = 'be';
   if (['off', 'trend'].indexOf(out.btcFilter) < 0) out.btcFilter = 'off';
   if (['gate', 'binance', 'bitget'].indexOf(out.realEx) < 0) out.realEx = 'gate';
+  if (['c15', 'chg', 'score'].indexOf(out.heatMode) < 0) out.heatMode = 'c15';
   out.pulseMin = Math.round(out.pulseMin);
   out.partialPct = Math.round(out.partialPct);
   for (const k of ['autoMax', 'autoLev', 'autoExpire', 'autoMinScore']) out[k] = Math.round(out[k]);
@@ -1208,7 +1210,7 @@ async function scanMarket(S, onProgress) {
         for (const tf of TFS) { const k = ST.candles[id + '|' + tf]; k.used = Date.now(); data[tf] = toCols(k.bars); }
         const sp = ST.markets[p.ex].map[t.contract];
         const r = evaluateCoin(t.contract, data, t, sp, S, ST.of[id]);
-        if (r) { r.ex = p.ex; r.id = id; r.b = sp.base; r.nb = normBase(sp.base); results.push(r); n++; }
+        if (r) { r.ex = p.ex; r.id = id; r.b = sp.base; r.nb = normBase(sp.base); r.k5 = miniBars(ST.candles[id + '|5m'].bars, 36); results.push(r); n++; }
       } catch (e) { p.errors++; console.log('eval ' + id + ': ' + errMsg(e)); }
     }
     coins += p.uni.length; errors += p.errors;
@@ -1217,6 +1219,17 @@ async function scanMarket(S, onProgress) {
   results.sort((a, b) => b.score - a.score);
   pruneCandles(S);
   return { at: Date.now(), results, stats: { coins, fetched: total, errors, ms: Date.now() - t0, ex: exStat } };
+}
+// The last n candles for a signal card's mini chart: the price range, then o,h,l,c of each bar as 0..999 inside it.
+function miniBars(bars, n) {
+  const b = (bars || []).slice(-n);
+  if (b.length < 8) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const x of b) { if (x.l < lo) lo = x.l; if (x.h > hi) hi = x.h; }
+  if (!(hi > lo) || !isFinite(lo)) return null;
+  const q = v => Math.max(0, Math.min(999, Math.round((v - lo) / (hi - lo) * 999))), v = [];
+  for (const x of b) v.push(q(x.o), q(x.h), q(x.l), q(x.c));
+  return { lo, hi, v };
 }
 // Best setup per coin across exchanges (for the widget and the cached list).
 function compactScan(res) {
@@ -1325,11 +1338,10 @@ function modeInfo(a) {
   const pm = a.position_mode || (a.in_dual_mode ? 'dual' : 'single');
   return { pm, dual: a.in_dual_mode === true || pm !== 'single', mm: a.margin_mode };
 }
+// Gate's total leaves out open P/L. Equity (shown, sampled and used for the loss limit) adds it, the way Binance and Bitget report it.
 function slimAccount(a) {
-  return {
-    total: num(a.total) || num(a.cross_margin_balance), avail: num(a.available) || num(a.cross_available),
-    upnl: num(a.unrealised_pnl) || num(a.cross_unrealised_pnl), cur: a.currency || 'USDT'
-  };
+  const wallet = num(a.total) || num(a.cross_margin_balance), upnl = num(a.unrealised_pnl) || num(a.cross_unrealised_pnl);
+  return { total: wallet + upnl, wallet, avail: num(a.available) || num(a.cross_available), upnl, cur: a.currency || 'USDT' };
 }
 function slimPositions(pos, po) {
   const by = {};
@@ -1341,7 +1353,7 @@ function slimPositions(pos, po) {
     const sz = num(p.size), long = sz > 0, tr = by[p.contract] || [];
     return {
       c: p.contract, id: 'gate:' + p.contract, size: sz, entry: p.entry_price, mark: p.mark_price, upnl: num(p.unrealised_pnl), margin: num(p.margin),
-      lev: p.leverage, liq: p.liq_price,
+      lev: p.leverage, liq: p.liq_price, at: num(p.open_time) > 0 ? num(p.open_time) * 1000 : 0,
       sl: tr.filter(t => (long ? t.r === 2 : t.r === 1)).map(t => t.p), tp: tr.filter(t => (long ? t.r === 1 : t.r === 2)).map(t => t.p)
     };
   });
@@ -1370,8 +1382,12 @@ async function refreshAccount() {
     ST.posList = positions.map(p => p.id);
     const sa = slimAccount(r[0]);
     eqSample(sa.total, 'gate');
+    if (!WEB) bookPrune('gate', positions.map(p => p.c));
+    enrichPos('gate', positions);
+    portNote('gate', sa.total, sa.avail, sa.upnl);
     if (realEx() === 'gate') noteAcct('gate', sa, positions);
-    post({ t: 'account', ex: 'gate', acct: sa, mode: modeInfo(r[0]), positions, testnet: ST.S.testnet, eq: eqSeries('gate'), restN: Object.keys(ST.rest || {}).length });
+    post({ t: 'account', ex: 'gate', acct: sa, mode: modeInfo(r[0]), positions, risk: realRisk('gate', sa, positions), testnet: ST.S.testnet, eq: eqSeries('gate'), restN: Object.keys(ST.rest || {}).length });
+    post(portMsg());
   } catch (e) {
     if (/KEY|SIGN|AUTH|FORBIDDEN|401|403/i.test(String(e.label || '') + ' ' + (e.status || ''))) wait = 120000;
     post({ t: 'account', ex: 'gate', error: errMsg(e), testnet: ST.S.testnet });
@@ -1577,9 +1593,9 @@ function eqSample(total, ex) {
 function eqSeries(ex) { const E = ST.eq || {}; return thin(E[eqKey(ex)] || [], 90); }
 function paperMsg() {
   const P = ST.paper, px = ST.paperPx || {};
-  const pos = P.pos.map(p => { const last = px[p.id] || p.entry; return Object.assign({}, p, { last, upl: paperPnl(p, last) }); });
-  const upl = pos.reduce((s, x) => s + x.upl, 0);
-  return { t: 'paper', ord: (P.ord || []).map(o => Object.assign({}, o)), auto: { on: !!ST.S.autoOn, ok: !!ST.S.paper, max: ST.S.autoMax, used: P.pos.length + (P.ord || []).length, msg: ST.autoMsg }, curve: paperCurve(P), today: P.hist.filter(h => h.closedAt >= dayStart()).reduce((a, h) => a + h.pnl, 0), bal: P.bal, start: P.start, avail: paperAvail(P), margin: paperMargin(P), upl, equity: P.bal + upl, pos, hist: P.hist.slice(0, 60), stats: paperStats(P), groups: paperGroups(P) };
+  const pos = P.pos.map(p => { const last = px[p.id] || p.entry; return Object.assign({}, p, { last, upl: paperPnl(p, last), i: paperInfo(p, last) }); });
+  const upl = pos.reduce((s, x) => s + x.upl, 0), today = P.hist.filter(h => h.closedAt >= dayStart()).reduce((a, h) => a + h.pnl, 0);
+  return { t: 'paper', ord: (P.ord || []).map(o => Object.assign({}, o)), auto: { on: !!ST.S.autoOn, ok: !!ST.S.paper, max: ST.S.autoMax, used: P.pos.length + (P.ord || []).length, msg: ST.autoMsg }, curve: paperCurve(P), today, risk: paperRisk(P, pos, today), bal: P.bal, start: P.start, avail: paperAvail(P), margin: paperMargin(P), upl, equity: P.bal + upl, pos, hist: P.hist.slice(0, 60), stats: paperStats(P), groups: paperGroups(P) };
 }
 async function paperTick() {
   ST.paperBusy = true;
@@ -1880,7 +1896,7 @@ const TX = {
         : await xCall('bitget', 'GET', '/api/v2/mix/position/all-position', { productType: 'USDT-FUTURES', marginCoin: 'USDT' });
       return (Array.isArray(r) ? r : []).filter(p => num(p.total) > 0 && (!c || p.symbol === c)).map(p => {
         const L = String(p.holdSide) !== 'short';
-        return { c: p.symbol, size: (L ? 1 : -1) * num(p.total), sizeS: String(p.total), entry: num(p.openPriceAvg), mark: num(p.markPrice), upnl: num(p.unrealizedPL), lev: num(p.leverage), liq: num(p.liquidationPrice), margin: num(p.marginSize) };
+        return { c: p.symbol, size: (L ? 1 : -1) * num(p.total), sizeS: String(p.total), entry: num(p.openPriceAvg), mark: num(p.markPrice), upnl: num(p.unrealizedPL), lev: num(p.leverage), liq: num(p.liquidationPrice), margin: num(p.marginSize), at: num(p.cTime) };
       });
     },
     async triggers(c) {
@@ -2023,6 +2039,7 @@ async function doOrderX(pv, pid, silent) {
       tpP = fill + d * risk * (P.tpPct / P.slPct);
     }
     ST.lastFill = { ex, c, d, fill, slP, tpP, filled: Math.abs(p.size), tick, spec, setup: pv.setup };
+    bookOpen(ST.lastFill);
     try { await T.trig(c, d, 'sl', priceStr(slP, tick, d > 0 ? 'floor' : 'ceil')); slOk = true; step(true, 'Stop-loss set at ' + priceStr(slP, tick, d > 0 ? 'floor' : 'ceil')); }
     catch (e) { step(false, 'Stop-loss FAILED: ' + errMsg(e)); }
     try { await T.trig(c, d, 'tp', priceStr(tpP, tick)); step(true, 'Take-profit set at ' + priceStr(tpP, tick)); }
@@ -2053,7 +2070,7 @@ async function xPositions(ex, pos) {
     const sp = specOf(ex, p.c) || {}, tk = sp.order_price_round || '0.0001';
     out.push({
       c: p.c, id: ex + ':' + p.c, ex, size: p.size, sizeS: p.sizeS, unit: sp.base || p.c.replace(/USDT$/, ''), entry: priceStr(p.entry, tk), mark: priceStr(p.mark, tk),
-      upnl: p.upnl, margin: p.margin, lev: p.lev, liq: p.liq, slKnown: !!tr,
+      upnl: p.upnl, margin: p.margin, lev: p.lev, liq: p.liq, at: num(p.at), slKnown: !!tr,
       sl: tr ? tr.filter(t => t.kind === 'sl').map(t => priceStr(t.price, tk)) : [], tp: tr ? tr.filter(t => t.kind === 'tp').map(t => priceStr(t.price, tk)) : []
     });
   }
@@ -2131,7 +2148,7 @@ async function refreshAccountX(ex) {
   let wait = 20000;
   try {
     const T = TX[ex], r = await Promise.all([T.account(), T.positions()]);
-    const acct = r[0], pos = r[1];
+    const acct = xEquity(ex, r[0], r[1]), pos = r[1];
     eqSample(acct.total, ex);
     if (!ST.S.paper) {
       try { if (Object.keys(ST.atr).some(k => ST.atr[k].ex === ex)) await manageLiveX(ex, pos); } catch (e) { console.log('manage: ' + errMsg(e)); }
@@ -2139,8 +2156,12 @@ async function refreshAccountX(ex) {
       if (Object.keys(ST.atr).some(k => ST.atr[k].ex === ex)) wait = 12000;
     }
     const positions = await xPositions(ex, pos);
+    bookPrune(ex, positions.map(p => p.c));
+    enrichPos(ex, positions);
+    portNote(ex, acct.total, acct.avail, acct.upnl);
     if (ex === realEx()) { noteAcct(ex, acct, positions); ST.posList = positions.map(p => p.id); }
-    post({ t: 'account', ex, acct: { total: acct.total, avail: acct.avail, upnl: acct.upnl, cur: 'USDT' }, mode: { dual: acct.dual, pm: acct.pm }, positions, testnet: false, eq: eqSeries(ex), restN: 0 });
+    post({ t: 'account', ex, acct: { total: acct.total, avail: acct.avail, upnl: acct.upnl, cur: 'USDT' }, mode: { dual: acct.dual, pm: acct.pm }, positions, risk: realRisk(ex, acct, positions), testnet: false, eq: eqSeries(ex), restN: 0 });
+    post(portMsg());
   } catch (e) {
     if (/^(-2014|-2015|-1022|40037|40006|40012|40009|HTTP_401|HTTP_403)$/.test(String(e.label || ''))) wait = 120000;
     post({ t: 'account', ex, error: errMsg(e), testnet: false });
@@ -2149,6 +2170,139 @@ async function refreshAccountX(ex) {
     ST.nextAcctAt = acctTarget() === ex ? Date.now() + wait : 0;
   }
 }
+// Binance's balance call counts the open P/L of cross positions only: add the isolated ones from the position list.
+function xEquity(ex, acct, pos) {
+  if (ex !== 'binance' || !Array.isArray(pos)) return acct;
+  const u = pos.reduce((s, p) => s + num(p.upnl), 0);
+  return Object.assign({}, acct, { total: acct.total - num(acct.upnl) + u, upnl: u });
+}
+// Trades this app opened on a real exchange, kept across restarts: first stop-loss and open time, for R and time in trade.
+function bookLoad() { if (!ST.book) ST.book = readJSON('trades_open.json', null) || {}; return ST.book; }
+function bookOpen(f) {
+  if (!f || !(num(f.fill) > 0) || !(num(f.slP) > 0)) return;
+  const B = bookLoad(), ex = f.ex || 'gate';
+  B[xKey(ex, f.c)] = { ex, c: f.c, d: f.d > 0 ? 1 : -1, entry: num(f.fill), sl0: num(f.slP), tp0: num(f.tpP), at: Date.now(), test: ex === 'gate' && !!ST.S.testnet };
+  writeJSON('trades_open.json', B);
+}
+// Drops trades whose position is gone (coins = contracts with an open position on ex, same Gate network).
+function bookPrune(ex, coins) {
+  const B = bookLoad(), test = ex === 'gate' && !!ST.S.testnet;
+  let ch = false;
+  for (const k of Object.keys(B)) { const b = B[k]; if (b.ex === ex && !!b.test === test && coins.indexOf(b.c) < 0) { delete B[k]; ch = true; } }
+  if (ch) writeJSON('trades_open.json', B);
+}
+// How far the price has moved from entry towards the stop (1 = at the stop), or null while it is on the profit side.
+function toStop(mark, entry, sl, d) {
+  if (!(sl > 0) || !(entry > 0) || !(mark > 0) || d * (sl - entry) >= 0) return null;
+  const t = (mark - entry) / (sl - entry);
+  return t > 0 ? t : null;
+}
+// Adds what the position card and the risk meter need: side, size in coins, the stop and target that act first,
+// R (the move from entry in units of the first stop distance), time in trade and what the app manages.
+function enrichPos(ex, rows) {
+  const S = ST.S, B = bookLoad(), test = ex === 'gate' && !!S.testnet;
+  for (const p of rows || []) {
+    const d = num(p.size) > 0 ? 1 : -1, sp = specOf(ex, p.c) || {}, entry = num(p.entry), mark = num(p.mark);
+    const mult = ex === 'gate' ? num(sp.quanto_multiplier, 0) : 1, units = mult > 0 ? Math.abs(num(p.size)) * mult : null;
+    const sls = (p.sl || []).map(Number).filter(v => v > 0), tps = (p.tp || []).map(Number).filter(v => v > 0);
+    const sl = sls.length ? (d > 0 ? Math.max.apply(null, sls) : Math.min.apply(null, sls)) : 0;
+    const tp = tps.length ? (d > 0 ? Math.min.apply(null, tps) : Math.max.apply(null, tps)) : 0;
+    const reg = ST.atr[xKey(ex, p.c)];
+    let bk = B[xKey(ex, p.c)];
+    if (bk && (bk.d !== d || !!bk.test !== test || !(entry > 0) || Math.abs(bk.entry / entry - 1) > 0.03)) bk = null;
+    const r1 = reg && reg.risk1 > 0 ? reg.risk1 : bk && bk.sl0 > 0 ? Math.abs(bk.entry - bk.sl0) : sl > 0 && (d > 0 ? sl < entry : sl > entry) ? Math.abs(entry - sl) : 0;
+    p.d = d; p.units = units;
+    p.i = {
+      R: r1 > 0 && entry > 0 && mark > 0 ? (mark - entry) * d / r1 : null,
+      at: (reg && reg.at) || (bk && bk.at) || num(p.at) || 0,
+      prog: tp > 0 && entry > 0 && mark > 0 && tp !== entry ? (mark - entry) / (tp - entry) : null,
+      toSl: toStop(mark, entry, sl, d),
+      part: !!(reg && reg.partial), be: !!(reg && reg.beOn), trail: !!(reg && reg.beOn && S.trailMode === 'trail'), managed: !!reg,
+      atStop: units != null && sl > 0 && entry > 0 ? d * (sl - entry) * units : null,
+      drop: units != null && sl > 0 && mark > 0 ? Math.max(0, d * (mark - sl) * units) : null,
+      units
+    };
+  }
+  return rows;
+}
+// What every stop-loss would do (from the entry, before fees), the margin in use and how many positions have no stop.
+function riskOf(rows, eq) {
+  const R = { n: 0, open: 0, locked: 0, net: 0, drop: 0, noSl: 0, unk: 0, margin: 0, eq: num(eq) };
+  for (const p of rows || []) {
+    R.n++; R.margin += num(p.margin);
+    if (p.slKnown === false || !p.i || (p.i.units === null && p.sl && p.sl.length)) { R.unk++; continue; }
+    const a = p.i.atStop;
+    if (a == null || !isFinite(a)) { R.noSl++; continue; }
+    R.net += a; if (a < 0) R.open -= a; else R.locked += a;
+    R.drop += num(p.i.drop);
+  }
+  return R;
+}
+// Real account: while auto trading runs on this exchange the limit counts from its start (equity); otherwise it shows what Start would use.
+// cur = where you are against the limit now, worst = where every stop-loss would leave you.
+function realRisk(ex, acct, rows) {
+  const S = ST.S, R = riskOf(rows, acct && acct.total), armed = !!ST.autoLive && ST.autoEx === ex && ST.autoBase > 0;
+  const base = armed ? ST.autoBase : R.eq;
+  R.lim = { kind: armed ? 'session' : 'idle', pct: S.autoStopPct, base, amt: base * S.autoStopPct / 100, cur: armed ? R.eq - base : 0 };
+  R.lim.worst = R.lim.cur - R.drop;
+  return R;
+}
+function paperInfo(p, last) {
+  const S = ST.S, d = p.d, r1 = p.risk1 || Math.abs(p.entry - (p.sl0 || p.sl));
+  return {
+    R: r1 > 0 ? (last - p.entry) * d / r1 : null, at: p.openedAt || 0,
+    prog: p.tp && p.tp !== p.entry ? (last - p.entry) / (p.tp - p.entry) : null,
+    toSl: toStop(last, p.entry, p.sl, d),
+    part: !!p.partial, be: !!p.beOn, trail: !!p.beOn && S.trailMode === 'trail', managed: S.partialPct > 0 || S.trailMode !== 'off',
+    atStop: paperPnl(p, p.sl), drop: Math.max(0, paperPnl(p, last) - paperPnl(p, p.sl))
+  };
+}
+// Paper: the daily loss limit counts closed trades today, so the worst case is today's result plus every stop.
+function paperRisk(P, pos, today) {
+  const S = ST.S, eq = P.bal + pos.reduce((a, x) => a + x.upl, 0), R = riskOf(pos, eq);
+  R.lim = { kind: 'day', pct: S.autoStopPct, base: P.start, amt: P.start * S.autoStopPct / 100, cur: today };
+  R.lim.worst = today + R.net;
+  R.wait = (P.ord || []).length;
+  return R;
+}
+
+// ---------------------------------------------------------------- portfolio: every connected exchange in one view
+ST.port = {};
+function portEx() { return KEY_EX.filter(ex => (ex === 'gate' ? !!getKeys() : !!exCreds(ex))); }
+// The first equity seen each day is the baseline for "today".
+function dayMark(ex, eq) {
+  const E = ST.eq || (ST.eq = readJSON('equity.json', null) || {}), D = E._day || (E._day = {}), k = eqKey(ex), ds = dayStart();
+  if (!D[k] || D[k][0] !== ds) { D[k] = [ds, eq, Date.now()]; writeJSON('equity.json', E); }
+}
+function portNote(ex, eq, avail, upnl) {
+  if (!(eq > 0)) return;
+  ST.port[ex] = { eq, avail: num(avail), upnl: upnl == null ? null : num(upnl), at: Date.now(), test: ex === 'gate' && !!ST.S.testnet };
+  dayMark(ex, eq);
+}
+async function portPoll(force) {
+  if (WEB || ST.S.paper || ST.portBusy) return;
+  const list = portEx();
+  ST.portBusy = true;
+  try {
+    for (const ex of list) {
+      const p = ST.port[ex];
+      if (!force && p && !p.err && Date.now() - p.at < 50e3) continue;
+      try { const b = await exBalance(ex, exCreds(ex)); portNote(ex, b.equity, b.avail, b.upnl); }
+      catch (e) { ST.port[ex] = Object.assign({}, ST.port[ex] || {}, { err: errMsg(e), errAt: Date.now() }); }
+    }
+  } finally { ST.portBusy = false; post(portMsg()); }
+}
+function portMsg() {
+  const D = ((ST.eq || readJSON('equity.json', null) || {})._day) || {}, ds = dayStart();
+  const rows = portEx().map(ex => {
+    const p = ST.port[ex] || {}, d0 = D[eqKey(ex)], test = ex === 'gate' && !!ST.S.testnet, base = d0 && d0[0] === ds ? d0 : null;
+    return {
+      ex, eq: num(p.eq), avail: num(p.avail), upnl: p.upnl == null ? null : num(p.upnl), at: p.at || 0, test, trade: TRADE_EX.indexOf(ex) >= 0,
+      err: p.err && !(p.at > p.errAt) ? p.err : '', open: base ? base[1] : null, since: base ? base[2] : 0
+    };
+  });
+  return { t: 'port', rows, on: !WEB && !ST.S.paper };
+}
 // What auto trading needs to know before it opens anything, for whichever exchange is the real one.
 async function realSnap(ex) {
   if (ex === 'gate') {
@@ -2156,8 +2310,8 @@ async function realSnap(ex) {
     const r = await Promise.all([g.get(base + '/accounts'), g.get(base + '/positions', { holding: 'true' }), g.get(base + '/price_orders', { status: 'open' })]);
     return { acct: slimAccount(r[0]), dual: modeInfo(r[0]).dual, pm: modeInfo(r[0]).pm, pos: slimPositions(r[1], r[2]).map(p => Object.assign({ slKnown: true }, p)), g };
   }
-  const T = TX[ex], r = await Promise.all([T.account(), T.positions()]);
-  return { acct: { total: r[0].total, avail: r[0].avail }, dual: r[0].dual, pm: r[0].pm, pos: await xPositions(ex, r[1]) };
+  const T = TX[ex], r = await Promise.all([T.account(), T.positions()]), a = xEquity(ex, r[0], r[1]);
+  return { acct: { total: a.total, avail: a.avail }, dual: a.dual, pm: a.pm, pos: await xPositions(ex, r[1]) };
 }
 
 // ---------------------------------------------------------------- real auto trading (armed per session)
@@ -2275,7 +2429,7 @@ ST.atr = {}; ST.rest = {}; ST.coolLive = {};
 const REST_TAG = 't-grauto';
 function autoRegister(f, extra) {
   const ex = f.ex || 'gate';
-  ST.atr[xKey(ex, f.c)] = Object.assign({ ex, c: f.c, d: f.d, entry: f.fill, sl: f.slP, tp: f.tpP, risk1: Math.abs(f.fill - f.slP), tick: f.tick, spec: f.spec, fr: num(f.spec && f.spec.taker_fee_rate, 0.0005), partial: false, beOn: false, best: f.fill, tries: 0 }, extra || {});
+  ST.atr[xKey(ex, f.c)] = Object.assign({ ex, c: f.c, d: f.d, entry: f.fill, sl: f.slP, tp: f.tpP, risk1: Math.abs(f.fill - f.slP), tick: f.tick, spec: f.spec, fr: num(f.spec && f.spec.taker_fee_rate, 0.0005), partial: false, beOn: false, best: f.fill, tries: 0, at: Date.now() }, extra || {});
 }
 async function moveStop(g, c, t, newSl, orders) {
   const rule = t.d > 0 ? 2 : 1;
@@ -2349,6 +2503,7 @@ async function manageRest(g, posRaw, openOrders) {
         return;
       }
       autoRegister({ c: r.c, d, fill, slP, tpP, tick: r.tick, spec: r.spec });
+      bookOpen({ ex: 'gate', c: r.c, d, fill, slP, tpP });
       toast('Limit filled: ' + (d > 0 ? 'LONG ' : 'SHORT ') + r.c.replace('_USDT', '') + ', stop-loss and take-profit set', 'ok');
       notifyOrderResult({ ok: true, opened: true, c: r.c, steps: [{ ok: true, text: 'Resting limit filled at ' + priceStr(fill, r.tick) + '. SL ' + priceStr(slP, r.tick) + ' / TP ' + priceStr(tpP, r.tick) }] });
     } else if (!open[id]) { delete ST.rest[id]; }
@@ -2531,6 +2686,7 @@ async function doOrder(pid, silent) {
       tpP = fill + d * risk * (P.tpPct / P.slPct);
     }
     ST.lastFill = { c, d, fill, slP, tpP, filled, tick, spec, setup: pv.setup };
+    bookOpen(Object.assign({ ex: 'gate' }, ST.lastFill));
     const placeTrig = (price, rule) => gatePlaceTrig(g, c, d, tick, price, rule);
     try { await placeTrig(slP, d > 0 ? 2 : 1); slOk = true; step(true, 'Stop-loss set at ' + priceStr(slP, tick)); }
     catch (e) { step(false, 'Stop-loss FAILED: ' + errMsg(e)); }
@@ -2663,21 +2819,22 @@ async function exBalance(ex, cr) {
   const ts = Date.now() + (ST.offsetSec || 0) * 1000;
   if (ex === 'gate') {
     const a = await makeGate({ host: tradeHost(), key: cr.key, secret: cr.secret }).get('/futures/' + SETTLE + '/accounts');
-    return { avail: num(a.available) || num(a.cross_available), equity: num(a.total) };
+    const up = num(a.unrealised_pnl) || num(a.cross_unrealised_pnl);
+    return { avail: num(a.available) || num(a.cross_available), equity: (num(a.total) || num(a.cross_margin_balance)) + up, upnl: up };
   }
   if (ex === 'binance') {
     const q = 'recvWindow=10000&timestamp=' + Math.round(ts);
     const r = await signedGet(BINANCE_HOST + '/fapi/v2/balance?' + q + '&signature=' + toHex(hmacSha256(utf8(cr.secret), utf8(q))), { 'X-MBX-APIKEY': cr.key });
     if (r.status !== 200 || !Array.isArray(r.data)) throw exErr(ex, r.status, r.data, r.text);
     const u = r.data.find(x => x.asset === 'USDT') || {};
-    return { avail: num(u.availableBalance), equity: num(u.balance) + num(u.crossUnPnl) };
+    return { avail: num(u.availableBalance), equity: num(u.balance) + num(u.crossUnPnl), upnl: num(u.crossUnPnl) };
   }
   if (ex === 'mexc') {
     const t = String(Math.round(ts));
     const r = await signedGet(MEXC_HOSTS[1] + '/api/v1/private/account/assets', { 'ApiKey': cr.key, 'Request-Time': t, 'Signature': toHex(hmacSha256(utf8(cr.secret), utf8(cr.key + t))), 'Content-Type': 'application/json' });
     if (r.status !== 200 || !r.data || r.data.success === false) throw exErr(ex, r.status, r.data, r.text);
     const u = (Array.isArray(r.data.data) ? r.data.data : []).find(x => x.currency === 'USDT') || {};
-    return { avail: num(u.availableBalance), equity: num(u.equity) };
+    return { avail: num(u.availableBalance), equity: num(u.equity), upnl: num(u.unrealized) };
   }
   if (ex === 'bitget') {
     const path = '/api/v2/mix/account/accounts?productType=USDT-FUTURES', t = String(Math.round(ts));
@@ -2686,7 +2843,7 @@ async function exBalance(ex, cr) {
     });
     if (r.status !== 200 || !r.data || String(r.data.code) !== '00000') throw exErr(ex, r.status, r.data, r.text);
     const u = (Array.isArray(r.data.data) ? r.data.data : []).find(x => String(x.marginCoin).toUpperCase() === 'USDT') || {};
-    return { avail: num(u.available), equity: num(u.accountEquity) || num(u.usdtEquity) };
+    return { avail: num(u.available), equity: num(u.accountEquity) || num(u.usdtEquity), upnl: num(u.unrealizedPL) };
   }
   throw new Error('Unknown exchange');
 }
@@ -2733,7 +2890,7 @@ function clearKeys() {
 }
 async function handleAction(a) {
   switch (a && a.a) {
-    case 'ready': ST.uiReady = true; post(initMsg()); post(paperMsg()); post(pulseMsg()); { const m = scanMsg(); if (m) { post(m); post(streamMsg(ST.last)); } } post({ t: 'next', at: ST.nextScanAt }); ST.nextAcctAt = 0; break;
+    case 'ready': ST.uiReady = true; post(initMsg()); post(paperMsg()); post(pulseMsg()); post(portMsg()); ST.nextPortAt = 0; { const m = scanMsg(); if (m) { post(m); post(streamMsg(ST.last)); } } post({ t: 'next', at: ST.nextScanAt }); ST.nextAcctAt = 0; break;
     case 'scan': if (!ST.scanning) ST.nextScanAt = 0; break;
     case 'detail': post(detailMsg(String(a.c), String(a.tf))); break;
     case 'preview':
@@ -2777,7 +2934,7 @@ async function handleAction(a) {
       if (!old.paper && ST.S.paper && ST.autoLive) autoStop('You switched to paper trading.');
       writeJSON('settings.json', ST.S);
       ST.previews = {};
-      if (old.testnet !== ST.S.testnet) post({ t: 'account', none: true });
+      if (old.testnet !== ST.S.testnet) { post({ t: 'account', none: true }); delete ST.port.gate; post(portMsg()); ST.nextPortAt = 0; }
       const exChanged = EXS.some(ex => old[EX_KEY[ex]] !== ST.S[EX_KEY[ex]]);
       if (exChanged && ST.last) {
         const on = enabledEx(ST.S);
@@ -2807,10 +2964,16 @@ async function handleAction(a) {
         writeJSON('settings.json', ST.S);
         ST.previews = {};
         if (toPaper && ST.autoLive) autoStop('You switched to paper trading.');
-        toast(toPaper ? 'Paper trading - virtual money' : WEB ? 'Signals only here - real orders need the Scriptable app' : 'Real trading on Gate' + (ST.S.testnet ? ' testnet' : '') + '. Auto trading is off until you start it.', 'ok');
+        toast(toPaper ? 'Paper trading - virtual money' : WEB ? 'Signals only here - real orders need the Scriptable app' : 'Real trading on ' + (realEx() === 'gate' && ST.S.testnet ? 'Gate testnet' : EXN[realEx()]) + '. Auto trading is off until you start it.', 'ok');
       }
-      post(initMsg()); post(paperMsg());
+      post(initMsg()); post(paperMsg()); post(portMsg());
+      ST.nextPortAt = 0;
       ST.nextAcctAt = 0;
+      break;
+    }
+    case 'ui': {
+      const k = String(a.k || '');
+      if (k === 'heatMode' || k === 'heatOn') { ST.S = cleanSettings(Object.assign({}, ST.S, { [k]: a.v })); writeJSON('settings.json', ST.S); }
       break;
     }
     case 'statusNow': writeStatus(); break;
@@ -2833,12 +2996,12 @@ async function handleAction(a) {
       post(initMsg()); post(paperMsg());
       break;
     }
-    case 'keys': await saveKeys(a.key, a.secret); break;
-    case 'exkey': await exConnect(String(a.ex), a.key, a.secret, a.pass); break;
+    case 'keys': await saveKeys(a.key, a.secret); delete ST.port.gate; ST.nextPortAt = 0; post(portMsg()); break;
+    case 'exkey': await exConnect(String(a.ex), a.key, a.secret, a.pass); ST.nextPortAt = 0; post(portMsg()); break;
     case 'remember': try { if (typeof Keychain.remember === 'function') Keychain.remember(!!a.on); } catch (e) { /* ignore */ } post(initMsg()); break;
     case 'exrefresh': await exRefresh(String(a.ex)); break;
-    case 'exclear': exDisconnect(String(a.ex)); toast(EXN[String(a.ex)] + ' API key removed from this device', 'ok'); break;
-    case 'clearKeys': clearKeys(); toast('API key removed from this iPhone', 'ok'); break;
+    case 'exclear': exDisconnect(String(a.ex)); delete ST.port[String(a.ex)]; post(portMsg()); toast(EXN[String(a.ex)] + ' API key removed from this device', 'ok'); break;
+    case 'clearKeys': clearKeys(); delete ST.port.gate; post(portMsg()); toast('API key removed from this iPhone', 'ok'); break;
     case 'open': { const p = splitId(a.id); if (p) Safari.open(ADP[p.ex].web(p.c)); break; }
     case 'of':
       if (a.d && typeof a.d === 'object') for (const c of Object.keys(a.d)) if (ID_RE.test(c)) ST.of[c] = a.d[c];
@@ -2880,6 +3043,7 @@ function tick() {
   if (!ST.scanning && now >= ST.nextScanAt) runScan();
   if ((ST.paper.pos.length || ST.paper.ord.length) && !ST.paperBusy && now >= ST.nextPaperAt) paperTick();
   if (now - (ST.statusAt || 0) > 20000) writeStatus();
+  if (!WEB && !ST.S.paper && !ST.portBusy && now >= (ST.nextPortAt || 0)) { ST.nextPortAt = now + 60000; portPoll(); }
   if (!ST.acctBusy && now >= ST.nextAcctAt) {
     const rx = acctTarget();
     if (rx !== 'gate') refreshAccountX(rx);
@@ -3294,6 +3458,72 @@ body.m-real.running .automsg b{color:var(--lamp)}
 .pmsg{margin:8px 2px 0;font-size:13px;color:var(--mut);line-height:1.45}
 .pmsg.hot{color:var(--dn)}
 .pmsg button{color:var(--acc);font-weight:600;padding:0;margin-left:6px}
+.pmsg.wn{color:var(--warn)}
+/* portfolio: every connected exchange in one view */
+.portbox:empty,.riskbox:empty,.heatbox:empty{display:none}
+.port{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:14px 14px 10px}
+.port .pt{display:flex;align-items:flex-end;justify-content:space-between;gap:10px}
+.port .lbl{color:var(--mut);font-size:12.5px}
+.port .eqv{font-size:32px;margin:3px 0 0}.port .eqv small{font-size:21px}
+.port .td{text-align:right;flex:none}
+.port .td b{display:block;font:600 17px/1.1 var(--num);font-variant-numeric:tabular-nums}
+.port .td span{display:block;color:var(--mut);font-size:12px;margin-top:3px}
+.seg8{display:flex;gap:2px;height:8px;margin:14px 0 8px;border-radius:4px;overflow:hidden;background:var(--card)}
+.seg8 i{display:block;min-width:3px;height:100%}
+.pxr{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:0 10px;padding:9px 0;border-top:1px solid var(--line);font-size:14px}
+.seg8+.pxr{border-top:0}
+.pxr .sw{width:9px;height:9px;border-radius:50%}
+.pxr .nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pxr .nm small{color:var(--mut);font-weight:500;font-size:12px;margin-left:6px}
+.pxr .am{font:600 15px var(--num);font-variant-numeric:tabular-nums;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pxr .am small{color:var(--mut);font:500 12px -apple-system,system-ui,sans-serif;margin-left:6px}
+.pxr .pn{font:600 14px var(--num);font-variant-numeric:tabular-nums;text-align:right;min-width:64px}
+.port .fine{margin:2px 0 4px}
+/* risk meter */
+.risk{--sev:111,176,255;background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden}
+.risk .rg{padding:13px 14px 12px}
+.risk .rh{display:flex;justify-content:space-between;gap:10px;align-items:baseline;font-size:12.5px;color:var(--mut)}
+.risk .rh b{color:var(--ink);font:600 14px var(--num);font-variant-numeric:tabular-nums}
+.gz{position:relative;height:10px;margin:10px 0 9px;border-radius:5px;overflow:hidden;background:rgba(var(--sev),.16)}
+.gz i{position:absolute;top:0;bottom:0}
+.gz i.a{left:0;background:rgb(var(--sev))}
+.gz i.b{background:rgba(var(--sev),.5)}
+.gl{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--mut)}
+.gl b{color:var(--ink);font:600 13px var(--num);font-variant-numeric:tabular-nums;margin-left:3px}
+.gl .k{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px}
+.gl .k.a{background:rgb(var(--sev))}.gl .k.b{background:rgba(var(--sev),.5)}.gl .k.c{background:rgba(var(--sev),.16);box-shadow:inset 0 0 0 1px rgba(var(--sev),.5)}
+.rk3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line)}
+.rk3 .pc{border-top:0;padding:11px 12px}
+.rk3 .pc+.pc{border-left:1px solid var(--line)}
+.rk3 .pc>b{font-size:19px}
+.risk .pmsg{margin:0;padding:10px 14px 12px;border-top:1px solid var(--line)}
+/* market map */
+.heatbox .bar{margin:0 0 10px}
+.hm{position:relative;border-radius:16px;overflow:hidden;background:var(--card);border:1px solid var(--line)}
+.tl{position:absolute;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;overflow:hidden;padding:0 2px;border:1px solid var(--card);background-clip:padding-box;color:var(--ink);font-family:var(--num)}
+.tl:active{filter:brightness(1.25)}
+.tl b{font-weight:700;line-height:1.05;letter-spacing:.01em;white-space:nowrap}
+.tl small{font-weight:600;line-height:1.1;margin-top:2px;opacity:.92;white-space:nowrap}
+.tl.s2 b{font-size:11px}.tl.s3 b{font-size:13px}.tl.s3 small{font-size:11px}.tl.s4 b{font-size:16px}.tl.s4 small{font-size:13px}
+.hl{display:flex;align-items:center;gap:8px;margin:9px 2px 0;font-size:12px;color:var(--mut)}
+.hg{flex:1;height:6px;border-radius:3px;background:linear-gradient(90deg,rgba(255,92,108,.46),var(--card2) 50%,rgba(47,208,138,.46))}
+.hcap{margin:6px 2px 0;color:var(--mut);font-size:12px;line-height:1.45}
+/* mini chart on signal cards */
+.mc{position:relative;height:56px;margin-top:10px;padding-right:38px}
+.mc svg{display:block;width:100%;height:100%;overflow:visible}
+.mc .wu,.mc .bu{stroke:var(--up)}.mc .wd,.mc .bd{stroke:var(--dn)}
+.mc .wu,.mc .wd{stroke-width:1;fill:none;vector-effect:non-scaling-stroke}
+.mc .bu,.mc .bd{fill:none}
+.mc .ln{stroke-width:1;stroke-dasharray:4 4;vector-effect:non-scaling-stroke}
+.mc .ln.tp{stroke:var(--up);opacity:.8}.mc .ln.sl{stroke:var(--dn);opacity:.8}.mc .ln.en{stroke:var(--mut)}
+.mcl{position:absolute;right:0;width:36px;transform:translateY(-50%);font:600 10.5px/1 var(--num);letter-spacing:.02em;color:var(--mut);white-space:nowrap}
+.mcl.tp{color:var(--up)}.mcl.sl{color:var(--dn)}
+/* position chips */
+.pm{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.pm .ch{padding:3px 8px;border-radius:6px;background:var(--card2);color:var(--mut);font:600 13px/1.25 var(--num);white-space:nowrap}
+.pm .ch.up{color:var(--up);background:rgba(47,208,138,.12)}
+.pm .ch.dn{color:var(--dn);background:rgba(255,92,108,.12)}
+.pm .ch.on{color:var(--lamp);background:rgba(var(--lamp-rgb),.12)}
 /* real account tabs (Gate / Binance / Bitget) */
 .xtabs{display:flex;gap:6px;margin:0 0 10px;flex-wrap:wrap}
 .xtabs button{min-height:30px;padding:0 11px;border-radius:9px;background:var(--card2);border:1px solid var(--line);font:600 14px var(--num);color:var(--mut);letter-spacing:.01em}
@@ -3513,8 +3743,11 @@ const UI_BODY = `
 </header>
 <div id="modesw" class="modesw" role="group" aria-label="Trading mode"></div>
 <section id="acct" class="hero" aria-live="polite"><p class="msg"><span class="spin"></span>Loading&hellip;</p></section>
+<section id="portbox" class="portbox" aria-label="Portfolio"></section>
 <section id="posbox" class="posbox"></section>
+<section id="riskbox" class="riskbox" aria-label="Risk"></section>
 <section id="pulse" class="pulse" aria-label="Market pulse"></section>
+<section id="heat" class="heatbox" aria-label="Market map"></section>
 <div class="sech"><h2>Signals</h2><div class="seg" id="filters"><button data-f="all" class="on">All</button><button data-f="long" aria-label="Long only">&#9650;</button><button data-f="short" aria-label="Short only">&#9660;</button></div></div>
 <div class="bar"><div class="seg wide" id="strats"><button data-m="trend" class="on">Trend</button><button data-m="sweep">Sweep</button></div></div>
 <nav id="exbar" class="exbar" aria-label="Exchanges"></nav>
@@ -3535,7 +3768,7 @@ function pageScript() {
     keys: false, hint: '', test: false, acct: null, acctErr: '', pos: [], mode: null, acctLoaded: false,
     detail: null, tf: '5m', chart: null, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
     strat: 'trend', first: true, of: {}, book: {}, meta: {}, flowOn: true,
-    autoLive: false, autoLiveMsg: '', pulse: null, paper: null, exKeys: {}, exMsg: {}, remember: false,
+    autoLive: false, autoLiveMsg: '', pulse: null, paper: null, port: null, risk: null, heatW: 0, exKeys: {}, exMsg: {}, remember: false,
     bt: null, btProg: null, btBusy: false, btCfg: { ex: 'gate', days: 7, coins: 10, min: 60 }
   };
   const EXO = ['gate', 'binance', 'mexc', 'bitget'];
@@ -3733,7 +3966,7 @@ function pageScript() {
         if (exOn().indexOf(st.xf) < 0) st.xf = 'all';
         if (exOn().indexOf(st.btCfg.ex) < 0) st.btCfg.ex = exOn()[0] || 'gate';
         if (!st.keys) { st.acct = null; st.pos = []; st.acctErr = ''; }
-        renderMode(); renderStrat(); renderExBar(); renderExWarn(); renderAcct(); renderList(); renderPulse();
+        renderMode(); renderStrat(); renderExBar(); renderExWarn(); renderAcct(); renderList(); renderPulse(); renderHeat();
         if (st.sheet === 'settings') renderSettings(true);
         wsEnsure();
         break;
@@ -3742,7 +3975,7 @@ function pageScript() {
         break;
       case 'scan':
         st.res = m.results || []; st.at = m.at; st.stats = m.stats; st.scanning = false; st.prog = null;
-        renderExBar(); renderExWarn(); renderList(); renderStatus();
+        renderExBar(); renderExWarn(); renderList(); renderHeat(); renderStatus();
         if (st.sheet === 'detail') renderDetail(true);
         break;
       case 'next': st.next = m.at; renderStatus(); break;
@@ -3757,8 +3990,8 @@ function pageScript() {
       case 'account':
         if (m.ex && m.ex !== realExP()) break;
         st.acctLoaded = true;
-        if (m.none) { st.acct = null; st.pos = []; st.acctErr = ''; }
-        else { st.acct = m.acct || null; st.mode = m.mode || null; st.pos = m.positions || []; st.acctErr = m.error || ''; if (m.eq) st.eq = m.eq; st.restN = m.restN || 0; }
+        if (m.none) { st.acct = null; st.pos = []; st.acctErr = ''; st.risk = null; }
+        else { st.acct = m.acct || null; st.mode = m.mode || null; st.pos = m.positions || []; st.acctErr = m.error || ''; if (m.eq) st.eq = m.eq; st.restN = m.restN || 0; st.risk = m.risk || null; }
         renderAcct();
         break;
       case 'detail':
@@ -3779,6 +4012,7 @@ function pageScript() {
       case 'autolive': st.autoLive = !!m.on; st.autoLiveMsg = m.msg || ''; if (m.base != null) st.autoBase = m.base; doneBusy(); renderAcct(); const ae = $('#al_msg'); if (ae) ae.textContent = st.autoLiveMsg; if (m.err) toast(m.msg, 'error'); if (st.sheet === 'settings') renderSettings(); break;
       case 'exkey': st.exMsg[m.ex] = m; renderExMsg(m.ex); break;
       case 'pulse': st.pulse = m; renderPulse(); break;
+      case 'port': st.port = m; renderPort(); break;
       case 'toast': toast(m.text, m.level); break;
       case 'alert': toast((m.title || '') + (m.body ? '\n' + m.body : ''), 'alert'); beep(); break;
     }
@@ -3856,7 +4090,7 @@ function pageScript() {
     $('#sub').textContent = on.length > 1 ? on.length + ' exchanges' : (XN[on[0]] || 'Gate') + ' futures';
     renderModeSw();
   }
-  function renderAcct() { renderMode(); renderHero(); renderPositions(); }
+  function renderAcct() { renderMode(); renderHero(); renderPort(); renderPositions(); renderRisk(); }
   // The radar scope doubles as the start / stop control.
   function wedge(a0, a1, r) {
     const p = a => [(60 + r * Math.sin(a * Math.PI / 180)).toFixed(2), (60 - r * Math.cos(a * Math.PI / 180)).toFixed(2)];
@@ -3990,7 +4224,7 @@ function pageScript() {
         const roe = x.margin ? x.upl / x.margin * 100 : 0;
         h += '<div class="pos prow">' + posHead(x.d > 0, x.b, XN[x.ex], x.lev + 'x', pnlBox(x.upl, pct(roe, 1))) + rangeBar(x.sl, x.entry, x.last, x.tp) +
           '<div class="pl"><span>SL <b>' + esc(priceTxt(x.sl, x.tick)) + '</b></span><span>Entry <b>' + esc(priceTxt(x.entry, x.tick)) + '</b></span><span>Now <b>' + esc(priceTxt(x.last, x.tick)) + '</b></span><span>TP <b>' + esc(priceTxt(x.tp, x.tick)) + '</b></span></div>' +
-          '<div class="pf"><span class="s">' + (x.partial ? 'Paper · partial profit taken, stop at break-even' : x.beOn ? 'Paper · stop moved to protect profit' : 'Paper · stop-loss and take-profit watched') + '</span><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div></div>';
+          posChips(x.i) + '<div class="pf"><span class="s">' + (x.partial ? 'Paper · partial profit taken, stop at break-even' : x.beOn ? 'Paper · stop moved to protect profit' : 'Paper · stop-loss and take-profit watched') + stopTxt(x.i) + '</span><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div></div>';
       }
       for (const o of (p.ord || [])) {
         h += '<div class="pos prow">' + posHead(o.d > 0, o.b, XN[o.ex], o.lev + 'x', '<span class="wt">Limit waiting</span>') +
@@ -4016,14 +4250,212 @@ function pageScript() {
         rows += '<div class="pos prow">' + posHead(L, sym(p.c), realExP() === 'gate' ? '' : XN[realExP()], (p.sizeS || Math.abs(p.size)) + ' ' + (p.unit || 'cont') + ' · ' + p.lev + 'x', pnlBox(p.upnl, pct(roe, 1))) +
           (p.sl.length && p.tp.length ? rangeBar(p.sl[0], p.entry, p.mark, p.tp[0]) : '') +
           '<div class="pl"' + (p.sl.length && p.tp.length ? '' : ' style="margin-top:12px"') + '><span>SL <b' + (p.sl.length ? '' : ' class="dn"') + '>' + (p.sl.length ? esc(p.sl.join('/')) : 'none') + '</b></span><span>Entry <b>' + esc(p.entry) + '</b></span><span>Mark <b>' + esc(p.mark) + '</b></span><span>TP <b>' + (p.tp.length ? esc(p.tp.join('/')) : '–') + '</b></span></div>' +
-          '<div class="of" data-of="' + esc(pid) + '">' + ofLine(pid) + '</div>' +
-          '<div class="pf"><span class="s">' + (p.slKnown === false ? 'Stop-loss could not be checked' : p.sl.length ? 'Stop-loss is set on ' + XN[realExP()] : '<span class="dn">No stop-loss on ' + XN[realExP()] + '</span>') + '</span><button class="btn-s" data-act="askclose" data-c="' + esc(p.c) + '" data-ex="' + realExP() + '">Close</button></div></div>';
+          posChips(p.i) + '<div class="of" data-of="' + esc(pid) + '">' + ofLine(pid) + '</div>' +
+          '<div class="pf"><span class="s">' + (p.slKnown === false ? 'Stop-loss could not be checked' : p.sl.length ? 'Stop-loss is set on ' + XN[realExP()] + stopTxt(p.i) : '<span class="dn">No stop-loss on ' + XN[realExP()] + '</span>') + '</span><button class="btn-s" data-act="askclose" data-c="' + esc(p.c) + '" data-ex="' + realExP() + '">Close</button></div></div>';
       }
       h = '<div class="sech"><h2>Open positions<span>' + st.pos.length + '</span></h2></div><div class="plist">' + rows + '</div>';
     }
     const pp = st.paper && st.paper.pos.length;
     if (pp) h += '<p class="posnote">' + pp + ' paper position' + (pp > 1 ? 's are' : ' is') + ' still running. <button data-act="paper">View</button></p>';
     el.innerHTML = h;
+  }
+  // ---- v1.8: position details, risk meter, portfolio, market map, mini charts
+  const ago = t => {
+    const m = Math.max(0, Math.floor((Date.now() - t) / 60000));
+    return m < 1 ? '<1 min' : m < 60 ? m + ' min' : m < 1440 ? Math.floor(m / 60) + ' h ' + ('0' + (m % 60)).slice(-2) + ' min' : Math.floor(m / 1440) + ' d ' + Math.floor(m % 1440 / 60) + ' h';
+  };
+  const sg1 = v => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(1);
+  // R, time in trade, distance to the take-profit and what the app does to the stop.
+  function posChips(i) {
+    if (!i) return '';
+    const S = st.S, c = [], ch = (t, k, tip) => '<span class="ch' + (k ? ' ' + k : '') + '"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>' + esc(t) + '</span>';
+    if (i.R != null && isFinite(i.R)) c.push(ch(sg1(i.R) + 'R', i.R > 0.05 ? 'up' : i.R < -0.05 ? 'dn' : '', 'Profit measured in first stop distances'));
+    if (i.at > 0) c.push(ch(ago(i.at)));
+    if (i.prog != null && isFinite(i.prog) && i.prog >= 0) c.push(ch(Math.min(999, Math.round(i.prog * 100)) + '% to TP'));
+    else if (i.toSl != null && isFinite(i.toSl) && i.toSl > 0) c.push(ch(Math.min(999, Math.round(i.toSl * 100)) + '% to stop', 'dn'));
+    if (i.part) c.push(ch('Partial taken', 'on'));
+    if (i.be) c.push(ch(i.trail ? 'Trailing' : 'Stop at break-even', 'on'));
+    else if (i.managed) {
+      const bits = [];
+      if (!i.part && S.partialPct > 0) bits.push('Partial at +' + S.partialAt + 'R');
+      if (S.trailMode !== 'off') bits.push((S.trailMode === 'trail' ? 'Trail' : 'Break-even') + ' at +' + S.trailAt + 'R');
+      if (bits.length) c.push(ch(bits.join(' · ')));
+    }
+    return c.length ? '<div class="pm">' + c.join('') + '</div>' : '';
+  }
+  const stopTxt = i => {
+    if (!i || i.atStop == null || !isFinite(i.atStop)) return '';
+    const v = Math.round(i.atStop * 100) / 100;
+    return v < 0 ? ' · loses ' + fmt(-v, 2) + ' if hit' : v > 0 ? ' · locks in +' + fmt(v, 2) : ' · exits at break-even';
+  };
+  // Risk meter: the loss limit as a gauge (lost so far, more if every stop hits, what is left), margin in use and stop-loss check.
+  function renderRisk() {
+    const el = $('#riskbox');
+    if (!el) return;
+    const R = st.S.paper ? (st.paper && st.paper.risk) : (!st.web && realKey() && st.acct ? st.risk : null), L = R && R.lim;
+    if (!L || !(R.eq > 0) || (!R.n && !R.wait && !(L.kind !== 'idle' && L.cur < 0))) { el.innerHTML = ''; return; }
+    const amt = L.amt, used = Math.max(0, -L.cur), worst = Math.max(0, -L.worst), more = Math.max(0, worst - used);
+    const pu = amt > 0 ? Math.min(100, used / amt * 100) : 0, pm = amt > 0 ? Math.max(0, Math.min(100 - pu, more / amt * 100)) : 0;
+    const frac = amt > 0 ? worst / amt : 0, sev = frac >= 0.85 ? '255,92,108' : frac >= 0.5 ? '237,176,74' : '111,176,255';
+    const left = Math.max(0, amt - worst), xn = st.S.paper ? 'paper' : XN[realExP()];
+    const chip = L.kind === 'session' ? '<span class="pchip on">Auto limit on</span>' : L.kind === 'day' ? '<span class="pchip on">Daily limit</span>' : '<span class="pchip">Auto off</span>';
+    const mp = R.eq > 0 ? R.margin / R.eq * 100 : 0, dp = R.eq > 0 ? R.drop / R.eq * 100 : 0;
+    const noSl = R.noSl ? '<span class="dn">' + R.noSl + ' missing</span>' : R.unk ? '<span style="color:var(--warn)">' + R.unk + ' unchecked</span>' : R.n ? '<span class="up">All set</span>' : '–';
+    const stopAt = L.kind === 'session' ? '<p class="pmsg">Auto trading stops by itself if equity falls to ' + fmt(L.base - L.amt, 2) + ' (−' + esc(L.pct) + '%).</p>'
+      : L.kind === 'day' ? '<p class="pmsg">No new paper trades today once losses reach ' + fmt(L.amt, 2) + ' (' + esc(L.pct) + '% of the start balance).</p>'
+      : '<p class="pmsg">The loss limit applies once auto trading starts: it then stops at −' + esc(L.pct) + '% of your equity.</p>';
+    const warn = R.noSl ? '<p class="pmsg hot">' + R.noSl + ' open trade' + (R.noSl > 1 ? 's have' : ' has') + ' no stop-loss. Add one in ' + esc(xn) + ' or close it.</p>'
+      : R.unk ? '<p class="pmsg wn">The stop-loss of ' + R.unk + ' trade' + (R.unk > 1 ? 's' : '') + ' could not be checked just now.</p>' : '';
+    el.innerHTML = '<div class="sech"><h2>Risk</h2>' + chip + '</div><div class="risk" style="--sev:' + sev + '">' +
+      '<div class="rg"><div class="rh"><span>Loss limit</span><span><b>' + fmt(amt, 2) + '</b> USDT · ' + esc(L.pct) + '%</span></div>' +
+      '<div class="gz" role="img" aria-label="Lost so far ' + fmt(used, 2) + ', more if every stop hits ' + fmt(more, 2) + ', left ' + fmt(left, 2) + ' of ' + fmt(amt, 2) + ' USDT">' +
+      (pu > 0 ? '<i class="a" style="width:' + pu.toFixed(1) + '%"></i>' : '') + (pm > 0 ? '<i class="b" style="left:calc(' + pu.toFixed(1) + '% + ' + (pu > 0 ? 2 : 0) + 'px);width:' + pm.toFixed(1) + '%"></i>' : '') + '</div>' +
+      '<div class="gl"><span><i class="k a"></i>Lost so far<b>' + fmt(used, 2) + '</b></span><span><i class="k b"></i>If stops hit<b>' + fmt(more, 2) + '</b></span><span><i class="k c"></i>Left<b>' + fmt(left, 2) + '</b></span></div></div>' +
+      '<div class="rk3">' +
+      '<div class="pc"><span>If every stop hits</span><b class="' + (R.drop > 0.004 ? 'dn' : '') + '">' + (R.n ? (R.drop > 0.004 ? '−' : '') + fmt(R.drop, 2) : '–') + '</b><small>' + (R.n ? (R.net > 0 && !(R.open > 0) ? 'profit is locked in' : fmt(dp, 1) + '% of equity') : 'no open trades') + '</small></div>' +
+      '<div class="pc"><span>Margin in use</span><b>' + (R.n ? Math.round(mp) + '%' : '–') + '</b><small>' + (R.n ? fmt(R.margin, 0) + ' of ' + fmt(R.eq, 0) : 'nothing open') + '</small></div>' +
+      '<div class="pc"><span>Stop-loss</span><b>' + noSl + '</b><small>' + (R.n ? (R.noSl || R.unk ? 'check your trades' : 'every trade has one') : 'no open trades') + '</small></div></div>' +
+      warn + stopAt + '</div>';
+  }
+  // Portfolio: every connected exchange in one view. Testnet money is shown but never added up.
+  const XCOL = { gate: '#338ced', binance: '#e76624', bitget: '#00a888', mexc: '#d28e05' };
+  function renderPort() {
+    const el = $('#portbox'), P = st.port;
+    if (!el) return;
+    if (!P || !P.on || st.S.paper || st.web || !P.rows || P.rows.length < 2) { el.innerHTML = ''; return; }
+    const live = P.rows.filter(r => !r.test && r.eq > 0), total = live.reduce((a, r) => a + r.eq, 0);
+    const based = live.filter(r => r.open > 0), day = based.reduce((a, r) => a + (r.eq - r.open), 0), open0 = based.reduce((a, r) => a + r.open, 0);
+    const since = based.length ? Math.max.apply(null, based.map(r => r.since || 0)) : 0;
+    const late = since > dayStart() + 600000;
+    const row = r => {
+      const dot = '<i class="sw" style="background:' + (XCOL[r.ex] || 'var(--mut)') + '"></i>';
+      const nm = '<span class="nm">' + XN[r.ex] + (r.test ? '<small>testnet, not counted</small>' : !r.trade ? '<small>balance only</small>' : r.err && r.eq > 0 ? '<small class="dn">can’t refresh</small>' : '') + '</span>';
+      if (!(r.eq > 0)) return '<div class="pxr">' + dot + nm + '<span class="am dn" style="grid-column:3/5">' + esc(r.err || 'Loading…') + '</span></div>';
+      const d = r.open > 0 ? r.eq - r.open : null;
+      return '<div class="pxr">' + dot + nm + '<span class="am">' + fmt(r.eq, 2) + '<small>' + (!r.test && total > 0 ? Math.round(r.eq / total * 100) + '%' : '') + '</small></span><span class="pn ' + (d != null ? cls(d) : '') + '">' + (d != null ? sgnU(d) : '–') + '</span></div>';
+    };
+    const bar = live.map(r => '<i style="flex:' + (r.eq / total).toFixed(4) + ' 1 0;background:' + (XCOL[r.ex] || 'var(--mut)') + '"></i>').join('');
+    const s = fmt(total, 2), k = s.lastIndexOf('.');
+    el.innerHTML = '<div class="sech"><h2>Portfolio</h2><span class="pchip">' + P.rows.length + ' exchanges</span></div><div class="port">' +
+      '<div class="pt"><div><div class="lbl">Total equity</div><div class="eqv num">' + esc(k > 0 ? s.slice(0, k) : s) + (k > 0 ? '<small>' + esc(s.slice(k)) + '</small>' : '') + '<span class="u">USDT</span></div></div>' +
+      '<div class="td"><b class="' + cls(day) + '">' + (based.length ? sgnU(day) : '–') + '</b><span>' + (open0 > 0 ? pct(day / open0 * 100, 2) + ' ' : '') + 'today' + (late ? ' · since ' + hm(since) : '') + '</span></div></div>' +
+      (total > 0 ? '<div class="seg8" role="img" aria-label="' + esc(live.map(r => XN[r.ex] + ' ' + Math.round(r.eq / total * 100) + '%').join(', ')) + '">' + bar + '</div>' : '') +
+      P.rows.map(row).join('') +
+      '<p class="fine">Today counts from the first reading each day, so a deposit or withdrawal shows up in it.</p></div>';
+  }
+  // Market map: a squarified treemap, one tile per coin.
+  function treemap(vals, W, H) {
+    const tot = vals.reduce((a, b) => a + b, 0), out = [];
+    if (!(tot > 0) || !(W > 0) || !(H > 0)) return out;
+    const k = W * H / tot, A = vals.map(v => v * k);
+    let x = 0, y = 0, w = W, h = H, i = 0;
+    const worst = (row, sum, side) => {
+      let mx = 0, mn = Infinity;
+      for (const q of row) { const a = A[q]; if (a > mx) mx = a; if (a < mn) mn = a; }
+      return Math.max(side * side * mx / (sum * sum), sum * sum / (side * side * mn));
+    };
+    while (i < A.length) {
+      const side = Math.min(w, h);
+      const row = [i];
+      let sum = A[i], j = i + 1;
+      while (j < A.length) {
+        const s2 = sum + A[j];
+        if (worst(row.concat(j), s2, side) > worst(row, sum, side)) break;
+        row.push(j); sum = s2; j++;
+      }
+      if (w >= h) {
+        const cw = sum / h;
+        let yy = y;
+        for (const q of row) { const ih = A[q] / cw; out.push({ i: q, x, y: yy, w: cw, h: ih }); yy += ih; }
+        x += cw; w -= cw;
+      } else {
+        const rh = sum / w;
+        let xx = x;
+        for (const q of row) { const iw = A[q] / rh; out.push({ i: q, x: xx, y, w: iw, h: rh }); xx += iw; }
+        y += rh; h -= rh;
+      }
+      i = j;
+    }
+    return out;
+  }
+  const HM = { c15: ['15m change', 1.5], chg: ['24h change', 8], score: ['Setup score', 100] };
+  function heatVal(r, mode, sw) {
+    if (mode === 'score') { const sc = scoreOf(r, sw), d = dirOf(r, sw); return sc > 0 && d ? d * sc : 0; }
+    const v = mode === 'chg' ? r.chg : r.c15;
+    return isFinite(v) ? v : 0;
+  }
+  // Diverging scale: green up, red down, grey in the middle. Equal steps per arm; every tile also prints its value.
+  const heatBg = (v, max) => {
+    const t = Math.min(1, Math.abs(v) / max);
+    return t < 0.04 ? 'var(--card2)' : 'rgba(' + (v > 0 ? '47,208,138' : '255,92,108') + ',' + (0.12 + 0.34 * t).toFixed(3) + ')';
+  };
+  // A label only goes in when it fits; a tile too small for text stays plain.
+  const heatFit = (w, h, len, vlen) => (h >= 50 && w >= Math.max(len * 9.4, vlen * 7.4) + 12 ? 's4' : h >= 36 && w >= Math.max(len * 7.6, vlen * 6.3) + 10 ? 's3' : h >= 22 && w >= len * 6.3 + 8 ? 's2' : 's1');
+  function heatItems(sw) {
+    const on = exOn(), by = {};
+    for (const r of st.res) {
+      if (on.indexOf(r.ex) < 0 || (st.xf !== 'all' && r.ex !== st.xf)) continue;
+      const k = r.nb || r.c, b = by[k];
+      if (!b) by[k] = { r, vol: r.vol || 0 };
+      else { b.vol = Math.max(b.vol, r.vol || 0); if (scoreOf(r, sw) > scoreOf(b.r, sw)) b.r = r; }
+    }
+    return Object.keys(by).map(k => by[k]).sort((a, b) => b.vol - a.vol).slice(0, 48);
+  }
+  function renderHeat() {
+    const el = $('#heat');
+    if (!el) return;
+    if (!st.at || !st.res.length) { el.innerHTML = ''; return; }
+    const on = st.S.heatOn !== false, mode = HM[st.S.heatMode] ? st.S.heatMode : 'c15', sw = swMode();
+    let h = '<div class="sech"><h2>Market map</h2><button class="btn-l" data-act="heattoggle" aria-expanded="' + on + '">' + (on ? 'Hide' : 'Show') + '</button></div>';
+    if (!on) { el.innerHTML = h; st.heatW = 0; return; }
+    const items = heatItems(sw);
+    if (!items.length) { el.innerHTML = h + '<div class="empty">No coins to show for this exchange yet.</div>'; st.heatW = 0; return; }
+    const W = Math.max(240, (el.clientWidth || 330) - 2), H = Math.round(Math.max(230, Math.min(340, W * 0.82)));
+    const tiles = treemap(items.map(it => Math.sqrt(Math.max(it.vol, 5e5))), W, H);
+    h += '<div class="bar"><div class="seg wide" role="group" aria-label="Colour by">' + [['c15', '15m'], ['chg', '24h'], ['score', 'Score']].map(m => '<button data-act="heatmode" data-v="' + m[0] + '" class="' + (m[0] === mode ? 'on' : '') + '" aria-pressed="' + (m[0] === mode) + '">' + m[1] + '</button>').join('') + '</div></div>';
+    h += '<div class="hm" style="height:' + H + 'px" role="group" aria-label="Market map, coloured by ' + HM[mode][0] + '">' + tiles.map(t => {
+      const r = items[t.i].r, v = heatVal(r, mode, sw), name = nm(r);
+      const txt = mode === 'score' ? (v ? (v > 0 ? '▲' : '▼') + Math.abs(Math.round(v)) : '–') : pct(v, Math.abs(v) >= 10 ? 1 : 2);
+      const c = heatFit(t.w, t.h, name.length, txt.length);
+      return '<button class="tl ' + c + '" data-card="' + esc(r.id) + '" style="left:' + (t.x / W * 100).toFixed(2) + '%;top:' + (t.y / H * 100).toFixed(2) + '%;width:' + (t.w / W * 100).toFixed(2) + '%;height:' + (t.h / H * 100).toFixed(2) + '%;background:' + heatBg(v, HM[mode][1]) + '" aria-label="' + esc(name + ', ' + txt + ', ' + HM[mode][0]) + '">' +
+        (c === 's1' ? '' : '<b>' + esc(name) + '</b>' + (c === 's2' ? '' : '<small>' + esc(txt) + '</small>')) + '</button>';
+    }).join('') + '</div>';
+    h += '<div class="hl"><span>' + (mode === 'score' ? 'Short' : '−' + HM[mode][1] + '%') + '</span><i class="hg"></i><span>' + (mode === 'score' ? 'Long' : '+' + HM[mode][1] + '%') + '</span></div>' +
+      '<p class="hcap">Size follows 24h volume. ' + (mode === 'score' ? (sw ? 'Colour is the Sweep score; coins without a sweep stay grey.' : 'Colour is the Trend score: green long, red short.') : 'Tap a coin to open it.') + '</p>';
+    el.innerHTML = h;
+    st.heatW = el.clientWidth;
+  }
+  // Last 36 five-minute candles with the entry, stop-loss and take-profit of the plan drawn over them.
+  function miniChart(r, P) {
+    const k = r.k5;
+    if (!k || !k.v || k.v.length < 32 || !P) return '';
+    const n = Math.floor(k.v.length / 4), W = 288, H = 56, px = W / n, span = k.hi - k.lo;
+    if (!(span > 0)) return '';
+    const val = q => k.lo + q / 999 * span;
+    const lv = [['tp', 'TP', Number(P.tpS)], ['en', 'Entry', Number(P.entryS)], ['sl', 'SL', Number(P.slS)]].filter(x => isFinite(x[2]) && x[2] > 0);
+    let lo = k.lo, hi = k.hi;
+    const room = span * 0.5;
+    lv.forEach(x => { x[3] = x[2] > k.hi + room ? 1 : x[2] < k.lo - room ? -1 : 0; x[2] = Math.max(k.lo - room, Math.min(k.hi + room, x[2])); lo = Math.min(lo, x[2]); hi = Math.max(hi, x[2]); });
+    const pad = (hi - lo) * 0.06; lo -= pad; hi += pad;
+    const Y = v => 3 + (hi - v) / (hi - lo) * (H - 6);
+    let wu = '', wd = '', bu = '', bd = '';
+    for (let i = 0; i < n; i++) {
+      const o = val(k.v[i * 4]), hh = val(k.v[i * 4 + 1]), l = val(k.v[i * 4 + 2]), c = val(k.v[i * 4 + 3]), x = ((i + 0.5) * px).toFixed(1);
+      let yo = Y(o), yc = Y(c);
+      if (Math.abs(yo - yc) < 1.2) { yo += c >= o ? 0.6 : -0.6; yc = yo + (c >= o ? -1.2 : 1.2); }
+      const wk = 'M' + x + ' ' + Y(hh).toFixed(1) + 'V' + Y(l).toFixed(1), body = 'M' + x + ' ' + yo.toFixed(1) + 'V' + yc.toFixed(1);
+      if (c >= o) { wu += wk; bu += body; } else { wd += wk; bd += body; }
+    }
+    const ys = lv.map(x => Y(x[2])), ord = ys.map((y, i) => ({ i, y })).sort((a, b) => a.y - b.y);
+    for (let q = 1; q < ord.length; q++) if (ord[q].y - ord[q - 1].y < 11) ord[q].y = ord[q - 1].y + 11;
+    const over = ord.length ? ord[ord.length - 1].y - (H - 6) : 0;
+    if (over > 0) ord.forEach(o => { o.y -= over; });
+    const ly = []; ord.forEach(o => { ly[o.i] = Math.max(6, o.y); });
+    const bw = Math.max(2.4, Math.min(6, px * 0.62)).toFixed(1);
+    return '<div class="mc" aria-hidden="true"><svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' +
+      '<path class="wu" d="' + wu + '"/><path class="wd" d="' + wd + '"/><path class="bu" d="' + bu + '" stroke-width="' + bw + '"/><path class="bd" d="' + bd + '" stroke-width="' + bw + '"/>' +
+      lv.map((x, i) => '<line class="ln ' + x[0] + '" x1="0" x2="' + W + '" y1="' + ys[i].toFixed(1) + '" y2="' + ys[i].toFixed(1) + '"/>').join('') + '</svg>' +
+      lv.map((x, i) => '<span class="mcl ' + x[0] + '" style="top:' + ly[i].toFixed(1) + 'px">' + x[1] + (x[3] > 0 ? '▲' : x[3] < 0 ? '▼' : '') + '</span>').join('') + '</div>';
   }
   function renderPulse() {
     const el = $('#pulse'), P = st.pulse;
@@ -4098,6 +4530,7 @@ function pageScript() {
       '<div class="r1b"><span class="px">' + esc(r.priceS) + '</span><span class="chg ' + (r.chg >= 0 ? 'up' : 'dn') + '">' + pct(r.chg) + '</span><span class="vol">Vol ' + fmtVol(r.vol) + '</span></div></div>' +
       scoreBox(r.score, r.grade) + '</div>' +
       '<div class="r2">' + tfChips(r) + '</div>' +
+      miniChart(r, r.plan) +
       planRow(r.plan, L) +
       (r.why.length ? '<div class="why">' + r.why.map(esc).join(' · ') + '</div>' : '') +
       (r.warn.length ? '<div class="warn">' + r.warn.map(esc).join(' · ') + '</div>' : '') +
@@ -4110,6 +4543,7 @@ function pageScript() {
       '<div class="r1"><div>' + headRow(r, L, '<span class="tag">Sweep</span>') +
       '<div class="r1b"><span class="px">' + esc(r.priceS) + '</span><span class="vol">Stop just past the wick</span></div></div>' +
       scoreBox(s.score, s.grade) + '</div>' +
+      miniChart(r, s) +
       planRow(s, L) +
       '<div class="why">' + s.why.map(esc).join(' · ') + '</div>' +
       (s.warn.length ? '<div class="warn">' + s.warn.map(esc).join(' · ') + '</div>' : '') +
@@ -4620,11 +5054,11 @@ function pageScript() {
     const t = e.target.closest('[data-act],[data-f],[data-m],[data-tf],[data-bt],[data-card],[data-x],[data-xd]');
     if (!t) return;
     if (t.dataset.f) { st.f = t.dataset.f; document.querySelectorAll('#filters button').forEach(b => b.classList.toggle('on', b === t)); renderList(); return; }
-    if (t.dataset.x) { st.xf = t.dataset.x; renderExBar(); renderList(); window.scrollTo(0, 0); return; }
+    if (t.dataset.x) { st.xf = t.dataset.x; renderExBar(); renderList(); renderHeat(); window.scrollTo(0, 0); return; }
     if (t.dataset.xd) { switchDetail(t.dataset.xd); return; }
     if (t.dataset.m) {
       st.strat = t.dataset.m === 'sweep' ? 'sweep' : 'trend';
-      renderStrat(); renderList(); send({ a: 'mode', m: st.strat });
+      renderStrat(); renderList(); renderHeat(); send({ a: 'mode', m: st.strat });
       return;
     }
     if (t.dataset.tf) { st.tf = t.dataset.tf; st.chart = null; renderDetail(false); send({ a: 'detail', c: st.detail, tf: st.tf }); return; }
@@ -4632,6 +5066,8 @@ function pageScript() {
     if (t.dataset.card) { openDetail(t.dataset.card); return; }
     const act = t.dataset.act;
     if (act === 'scan') { st.scanning = true; st.prog = { d: 0, n: 0, phase: 'Markets' }; renderStatus(); send({ a: 'scan' }); }
+    else if (act === 'heatmode') { st.S.heatMode = t.dataset.v; renderHeat(); send({ a: 'ui', k: 'heatMode', v: t.dataset.v }); }
+    else if (act === 'heattoggle') { st.S.heatOn = st.S.heatOn === false; renderHeat(); send({ a: 'ui', k: 'heatOn', v: st.S.heatOn }); }
     else if (act === 'setmode') {
       const toPaper = t.dataset.pm === 'paper';
       if (toPaper === !!st.S.paper) return;
@@ -4720,7 +5156,12 @@ function pageScript() {
     }
   });
   $('#modal').addEventListener('click', e => { if (e.target.id === 'modal' && !(st.ord && !st.ord.done)) closeModal(); });
-  new ResizeObserver(() => { if (st.sheet === 'detail') { drawChart(); drawCvd(); } if (st.sheet === 'bt') drawBt(); }).observe(document.body);
+  new ResizeObserver(() => {
+    if (st.sheet === 'detail') { drawChart(); drawCvd(); }
+    if (st.sheet === 'bt') drawBt();
+    const hw = $('#heat');
+    if (hw && st.heatW && Math.abs(hw.clientWidth - st.heatW) > 2) renderHeat();
+  }).observe(document.body);
   setInterval(() => {
     trimBufs();
     for (const c of Object.keys(WS.buf)) st.of[c] = ofStats(c);
@@ -4747,6 +5188,7 @@ function pageScript() {
   renderStrat();
   renderExBar();
   renderList();
+  window.__grPage = { st, treemap, renderHeat, renderRisk, renderPort, miniChart, posChips, stopTxt };
   window.__booted = true;
   send({ a: 'ready' });
 }
@@ -4858,6 +5300,7 @@ async function main() {
 
 if (typeof __GR_TEST__ !== 'undefined') {
   __GR_TEST__.exports = {
+    miniBars, slimAccount, slimPositions, xEquity, bookOpen, bookPrune, bookLoad, enrichPos, riskOf, realRisk, paperInfo, paperRisk, paperMsg, portEx, dayMark, portNote, portPoll, portMsg, refreshAccount, evaluateCoin,
     sha512, hmacSha512, sha256, hmacSha256, b64, exBalance, exConnect, exCreds, paperSize, paperCheck, paperGroups, paperCurve, eqSample, eqSeries, thin, tagsOf, autoPlace, autoCands, liveAuto, buildAcctWidget, widgetData, writeStatus, runWidget, TX, xCall, trimZeros, previewX, doOrderX, closeX, refreshAccountX, manageLiveX, sweepOrphansX, realSnap, realEx, hasTradeKey, pulseUpdate, pulseSkip, pulsePaused, pulseMsg, privateClient, manageLive, manageRest, autoRegister, cancelOrphans, autoArm, autoStop, doPreview, doOrder, paperFillCheck, paperFill, paperPnl, paperOpen, paperClose, paperMsg, paperLoad, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
     roundStep, priceStr, stepDecimals, cleanSettings, parsePins, buildHTML, buildWidget, makeGate, scanMarket, ST, main, DEFAULTS, ADP,
     tfInd, tfSnap, trendSignal, sweepSetup, ofVerdict, aggregateBars, stepTrade, tradeR, simulate, btStats, loadHistory,
