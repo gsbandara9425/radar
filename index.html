@@ -134,7 +134,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -146,7 +146,7 @@ const TF_WEIGHT = { '1m': 0.25, '5m': 0.35, '15m': 0.40 };
 const BARS = 150;
 const GATE_WEB = 'https://www.gate.com/futures/USDT/';
 
-// Exchanges scanned for analysis. Orders are only ever sent to Gate.
+// Exchanges scanned for analysis. Real orders go to Gate, Binance or Bitget; MEXC is analysis only.
 const EXS = ['gate', 'binance', 'mexc', 'bitget'];
 const EXN = { gate: 'Gate', binance: 'Binance', mexc: 'MEXC', bitget: 'Bitget' };
 const EX_KEY = { gate: 'exGate', binance: 'exBinance', mexc: 'exMexc', bitget: 'exBitget' };
@@ -165,12 +165,12 @@ const DEFAULTS = {
   notify: true, alertScore: 75,
   leverage: 5, riskPct: 1, maxMarginPct: 25, tpR: 2, slAtr: 1.2, maxSlipPct: 0.5,
   testnet: false, widgetN: 12, mode: 'trend', flow: true, btDays: 7, btCoins: 10, btMinScore: 60,
-  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, autoStopPct: 5, trailMode: 'be', trailAt: 1, trailDist: 1, partialPct: 50, partialAt: 1, autoCool: 60, autoRest: false, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
+  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, autoStopPct: 5, trailMode: 'be', trailAt: 1, trailDist: 1, partialPct: 50, partialAt: 1, autoCool: 60, autoRest: false, realEx: 'gate', pulseOn: true, pulseMove: 1.2, pulseMin: 30, btcFilter: 'off', fundMax: 0.1, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
 };
 const LIMITS = {
   topN: [5, 80], minVolM: [0, 2000], refreshSec: [20, 900], minScore: [0, 100], alertScore: [30, 100],
   leverage: [1, 50], riskPct: [0.1, 5], maxMarginPct: [1, 90], tpR: [0.5, 6], slAtr: [0.5, 4],
-  maxSlipPct: [0.05, 2], widgetN: [3, 25], paperStart: [100, 1000000], autoMax: [1, 10], autoLev: [1, 50], autoMargin: [5, 100000], autoMinScore: [30, 95], autoOffset: [0, 2], autoExpire: [5, 240], autoStopPct: [1, 50], trailAt: [0.3, 3], trailDist: [0.3, 3], partialPct: [0, 90], partialAt: [0.3, 3], autoCool: [0, 1440], btDays: [3, 14], btCoins: [3, 30], btMinScore: [30, 95]
+  maxSlipPct: [0.05, 2], widgetN: [3, 25], paperStart: [100, 1000000], autoMax: [1, 10], autoLev: [1, 50], autoMargin: [5, 100000], autoMinScore: [30, 95], autoOffset: [0, 2], autoExpire: [5, 240], autoStopPct: [1, 50], trailAt: [0.3, 3], trailDist: [0.3, 3], partialPct: [0, 90], partialAt: [0.3, 3], autoCool: [0, 1440], pulseMove: [0.3, 10], pulseMin: [5, 240], fundMax: [0, 2], btDays: [3, 14], btCoins: [3, 30], btMinScore: [30, 95]
 };
 
 // ---------------------------------------------------------------- utils
@@ -199,6 +199,7 @@ function fmtNum(v, d) {
   const s = Math.abs(v).toFixed(d), p = s.split('.');
   return (v < 0 ? '-' : '') + p[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (p[1] ? '.' + p[1] : '');
 }
+function trimZeros(x) { x = String(x); return x.indexOf('.') >= 0 ? x.replace(/0+$/, '').replace(/\.$/, '') || '0' : x; }
 function sizeStr(v, spec) {
   const minS = num(spec.order_size_min, 1);
   if (spec.enable_decimal && minS > 0 && minS < 1) return v.toFixed(stepDecimals(spec.order_size_min));
@@ -745,12 +746,15 @@ function sizeOrder(sig, spec, acct, S, price) {
   const dec = !!spec.enable_decimal && minS < 1;
   size = dec ? Math.floor(size / minS + 1e-9) * minS : Math.floor(size + 1e-9);
   size = parseFloat(size.toFixed(dec ? stepDecimals(spec.order_size_min) : 0));
-  if (!(size >= minS) && mult > 0 && avail > 0) {
-    const oneRisk = minS * slDist * mult;
-    errors.push('Too small: the minimum order (' + minS + ' contract) would risk ' + fmtNum(oneRisk, 2) +
+  const minQ = Math.max(minS, num(spec.min_qty, 0));
+  if (!(size >= minQ) && mult > 0 && avail > 0) {
+    const oneRisk = minQ * slDist * mult;
+    errors.push('Too small: the minimum order (' + minQ + ' ' + (spec.base && spec.unitBase ? spec.base : 'contract') + ') would risk ' + fmtNum(oneRisk, 2) +
       ' USDT here. Raise "Risk per trade" or add USDT (about ' + fmtNum(oneRisk / (S.riskPct / 100), 0) + ' USDT needed at ' + S.riskPct + '%).');
   }
   const notional = size * per, margin = notional / lev;
+  const minN = num(spec.min_notional, 0);
+  if (minN > 0 && size >= minQ && notional < minN) errors.push('Too small: the order is worth ' + fmtNum(notional, 2) + ' USDT and the exchange needs at least ' + fmtNum(minN, 2) + ' USDT. Raise "Risk per trade" or "Max margin".');
   const fees = notional * num(spec.taker_fee_rate, 0.0005) * 2;
   const maxLoss = size * mult * slDist + fees, target = size * mult * price * tpPct - fees;
   const liqPct = 1 / lev - num(spec.maintenance_rate, 0.005);
@@ -760,7 +764,7 @@ function sizeOrder(sig, spec, acct, S, price) {
   }
   return {
     errors, notes, size, lev, price, mult, slPct, tpPct, notional, margin, fees, maxLoss, target, riskUsd, avail, liqPct,
-    riskPct: S.riskPct, base: String(spec.name || sig.c).split('_')[0],
+    riskPct: S.riskPct, base: spec.base ? String(spec.base) : String(spec.name || sig.c).split('_')[0],
     sizeS: dec ? size.toFixed(stepDecimals(spec.order_size_min)) : String(size), qtyS: fmtNum(size * mult, mult < 1 ? Math.min(6, stepDecimals(spec.quanto_multiplier)) : 0),
     priceS: priceStr(price, tick), slS: priceStr(price * (1 - d * slPct), tick), tpS: priceStr(price * (1 + d * tpPct), tick),
     limitS: priceStr(d > 0 ? price * (1 + S.maxSlipPct / 100) : price * (1 - S.maxSlipPct / 100), tick, d > 0 ? 'ceil' : 'floor')
@@ -797,6 +801,9 @@ function cleanSettings(s) {
   if (['all'].concat(EXS).indexOf(out.autoEx) < 0) out.autoEx = 'all';
   if (['1m', '5m', '15m'].indexOf(out.autoTf) < 0) out.autoTf = '5m';
   if (['off', 'be', 'trail'].indexOf(out.trailMode) < 0) out.trailMode = 'be';
+  if (['off', 'trend'].indexOf(out.btcFilter) < 0) out.btcFilter = 'off';
+  if (['gate', 'binance', 'bitget'].indexOf(out.realEx) < 0) out.realEx = 'gate';
+  out.pulseMin = Math.round(out.pulseMin);
   out.partialPct = Math.round(out.partialPct);
   for (const k of ['autoMax', 'autoLev', 'autoExpire', 'autoMinScore']) out[k] = Math.round(out[k]);
   for (const k of ['topN', 'refreshSec', 'minScore', 'alertScore', 'leverage', 'widgetN', 'btDays', 'btCoins', 'btMinScore']) out[k] = Math.round(out[k]);
@@ -989,10 +996,13 @@ const ADP = {
       const r = await rest('binance').get('/fapi/v1/exchangeInfo'), map = {};
       ((r && r.symbols) || []).forEach(s => {
         if (!s || !s.symbol) return;
-        const pf = (s.filters || []).find(f => f.filterType === 'PRICE_FILTER') || {};
+        const pf = (s.filters || []).find(f => f.filterType === 'PRICE_FILTER') || {}, ls = (s.filters || []).find(f => f.filterType === 'LOT_SIZE') || {};
+        const ms = (s.filters || []).find(f => f.filterType === 'MARKET_LOT_SIZE') || {}, mn = (s.filters || []).find(f => f.filterType === 'MIN_NOTIONAL') || {};
+        const stp = trimZeros(ls.stepSize || '1');
         map[s.symbol] = {
           name: s.symbol, base: String(s.baseAsset || s.symbol.replace(/USDT$/, '')), order_price_round: String(pf.tickSize || '0.0001'),
-          taker_fee_rate: '0.0005', quanto_multiplier: '1',
+          taker_fee_rate: '0.0005', quanto_multiplier: '1', unitBase: true, order_size_min: stp, enable_decimal: num(stp, 1) < 1, min_qty: String(ls.minQty || stp),
+          order_size_max: String(ls.maxQty || ''), market_order_size_max: String(ms.maxQty || ''), min_notional: String(mn.notional || mn.minNotional || ''),
           ok: s.contractType === 'PERPETUAL' && s.status === 'TRADING' && s.quoteAsset === 'USDT' && (!s.marginAsset || s.marginAsset === 'USDT') &&
             (!s.underlyingType || s.underlyingType === 'COIN') && !TRADFI.test(String(s.baseAsset || ''))
         };
@@ -1068,8 +1078,10 @@ const ADP = {
         if (!s || !s.symbol) return;
         const pp = clamp(Math.round(num(s.pricePlace, 4)), 0, 12), step = num(s.priceEndStep, 1) || 1;
         const base = String(s.baseCoin || s.symbol.replace(/USDT$/, ''));
+        const vp = clamp(Math.round(num(s.volumePlace, 0)), 0, 10), sm = num(s.sizeMultiplier, 0) || Math.pow(10, -vp), smS = trimZeros(sm.toFixed(vp));
         map[s.symbol] = {
           name: s.symbol, base, order_price_round: (step / Math.pow(10, pp)).toFixed(pp), taker_fee_rate: feeStr(s.takerFeeRate, 0.0006), quanto_multiplier: '1',
+          unitBase: true, order_size_min: smS, enable_decimal: sm < 1, min_qty: String(s.minTradeNum || smS), min_notional: String(s.minTradeUSDT || ''), leverage_max: num(s.maxLever, 20),
           ok: (!s.quoteCoin || s.quoteCoin === 'USDT') && (!s.symbolType || s.symbolType === 'perpetual') && (!s.symbolStatus || s.symbolStatus === 'normal') &&
             !/^(yes|true)$/i.test(String(s.isRwa || '')) && !TRADFI.test(base)
         };
@@ -1297,6 +1309,7 @@ async function runScan() {
     post(scanMsg());
     post(streamMsg(res));
     maybeNotify(res.results);
+    try { await pulseUpdate(res.results); } catch (e) { console.log('pulse: ' + errMsg(e)); }
     try { autoPlace(res.results); post(paperMsg()); } catch (e) { console.log('auto: ' + errMsg(e)); }
     if (ST.autoLive) liveAuto(res.results).catch(e => console.log('liveAuto: ' + errMsg(e)));
   } catch (e) {
@@ -1356,14 +1369,16 @@ async function refreshAccount() {
     }
     ST.posList = positions.map(p => p.id);
     const sa = slimAccount(r[0]);
-    eqSample(sa.total);
-    post({ t: 'account', acct: sa, mode: modeInfo(r[0]), positions, testnet: ST.S.testnet, eq: eqSeries(), restN: Object.keys(ST.rest || {}).length });
+    eqSample(sa.total, 'gate');
+    if (realEx() === 'gate') noteAcct('gate', sa, positions);
+    post({ t: 'account', ex: 'gate', acct: sa, mode: modeInfo(r[0]), positions, testnet: ST.S.testnet, eq: eqSeries('gate'), restN: Object.keys(ST.rest || {}).length });
   } catch (e) {
     if (/KEY|SIGN|AUTH|FORBIDDEN|401|403/i.test(String(e.label || '') + ' ' + (e.status || ''))) wait = 120000;
-    post({ t: 'account', error: errMsg(e), testnet: ST.S.testnet });
+    post({ t: 'account', ex: 'gate', error: errMsg(e), testnet: ST.S.testnet });
   } finally {
     ST.acctBusy = false;
-    ST.nextAcctAt = Date.now() + wait;
+    // the exchange or mode changed while this was loading: fetch the right account now
+    ST.nextAcctAt = acctTarget() === 'gate' ? Date.now() + wait : 0;
   }
 }
 function detailMsg(c, tf) {
@@ -1547,17 +1562,19 @@ function paperCurve(P) {
   for (const x of h) { v += x.pnl; pts.push([x.closedAt, v]); }
   return thin(pts, 90);
 }
-function eqKey() { return ST.S.testnet ? 'test' : 'live'; }
+function eqKey(ex) { ex = ex || realEx(); return ex !== 'gate' ? ex : ST.S.testnet ? 'test' : 'live'; }
+// Which account the timer polls: the chosen real exchange when it can trade here, otherwise Gate.
+function acctTarget() { const rx = realEx(); return rx !== 'gate' && !WEB && !ST.S.paper && hasTradeKey(rx) ? rx : 'gate'; }
 // Real account equity, sampled every few minutes while the app is open.
-function eqSample(total) {
+function eqSample(total, ex) {
   if (!(total > 0)) return;
-  const E = ST.eq || (ST.eq = readJSON('equity.json', null) || {}), k = eqKey(), a = E[k] || (E[k] = []), now = Date.now(), last = a[a.length - 1];
+  const E = ST.eq || (ST.eq = readJSON('equity.json', null) || {}), k = eqKey(ex), a = E[k] || (E[k] = []), now = Date.now(), last = a[a.length - 1];
   if (last && now - last[0] < 180e3 && Math.abs(total - last[1]) / last[1] < 0.003) return;
   a.push([now, total]);
   if (a.length > 400) a.splice(0, a.length - 400);
   writeJSON('equity.json', E);
 }
-function eqSeries() { const E = ST.eq || {}; return thin(E[eqKey()] || [], 90); }
+function eqSeries(ex) { const E = ST.eq || {}; return thin(E[eqKey(ex)] || [], 90); }
 function paperMsg() {
   const P = ST.paper, px = ST.paperPx || {};
   const pos = P.pos.map(p => { const last = px[p.id] || p.entry; return Object.assign({}, p, { last, upl: paperPnl(p, last) }); });
@@ -1620,10 +1637,77 @@ function autoCands(results, over) {
     if (r.sweep) opts.push({ setup: 'sweep', d: r.sweep.d, score: r.sweep.score, stop: r.sweep.stop });
     for (const o of opts) {
       if (!o.d || o.score < S.autoMinScore || !t || Math.sign(t.s) !== o.d || Math.abs(t.s) < 0.25) continue;
+      if (pulseSkip(r, o.d)) continue;
       cands.push(Object.assign({ r }, o));
     }
   }
   return cands.sort((a, b) => b.score - a.score);
+}
+
+// ---------------------------------------------------------------- market pulse: BTC, breadth, funding, open interest, auto-pause
+ST.pulse = {};
+const PULSE_SRC = [['gate', 'BTC_USDT'], ['binance', 'BTCUSDT'], ['bitget', 'BTCUSDT']];
+function hhmmN(t) { const d = new Date(t), p = x => (x < 10 ? '0' : '') + x; return p(d.getHours()) + ':' + p(d.getMinutes()); }
+async function pulseUpdate(results) {
+  const P = ST.pulse || (ST.pulse = {});
+  if (ST.pulseBusy) return P;
+  ST.pulseBusy = true;
+  try {
+    let bars = null;
+    for (const sc of PULSE_SRC) {
+      try {
+        const b = await ADP[sc[0]].candles(sc[1], '5m', 40);
+        if (b && b.length >= 16) { bars = b.slice().sort((a, z) => a.t - z.t); P.src = sc[0]; break; }
+      } catch (e) { /* next source */ }
+    }
+    if (bars) {
+      const cl = bars.map(b => b.c), last = cl[cl.length - 1], ref = k => cl[Math.max(0, cl.length - 1 - k)];
+      P.px = last; P.ch15 = (last / ref(3) - 1) * 100; P.ch60 = (last / ref(12) - 1) * 100;
+      const e9 = ema(cl, 9), e21 = ema(cl, 21), a = e9[e9.length - 1], z = e21[e21.length - 1];
+      P.trend = a > z && P.ch60 > 0.15 ? 'up' : a < z && P.ch60 < -0.15 ? 'down' : 'flat';
+      P.at = Date.now();
+    }
+    // breadth and funding from the coins just scanned (each coin counted once)
+    const seen = {}, rows = [];
+    for (const r of results || []) { const k = r.nb || r.b || r.c; if (!seen[k]) { seen[k] = 1; rows.push(r); } }
+    P.n = rows.length;
+    P.up15 = rows.filter(r => r.tfs && r.tfs['15m'] && r.tfs['15m'].s > 0.25).length;
+    P.dn15 = rows.filter(r => r.tfs && r.tfs['15m'] && r.tfs['15m'].s < -0.25).length;
+    P.up24 = rows.filter(r => r.chg > 0).length;
+    const frs = rows.map(r => r.fr).filter(v => isFinite(v));
+    P.fundAvg = frs.length ? frs.reduce((x, y) => x + y, 0) / frs.length : null;
+    const btc = (results || []).find(r => /^BTC$/i.test(String(r.nb || r.b || '')));
+    if (btc && isFinite(btc.fr)) P.fundBtc = btc.fr;
+    // BTC open interest, 1h change (Binance public statistics, 5 min buckets)
+    if (!P.oiAt || Date.now() - P.oiAt > 5 * 60e3) {
+      P.oiAt = Date.now();
+      try {
+        const h = await rest('binance').get('/futures/data/openInterestHist', { symbol: 'BTCUSDT', period: '5m', limit: 13 });
+        const v = (Array.isArray(h) ? h : []).map(x => num(x.sumOpenInterestValue) || num(x.sumOpenInterest)).filter(x => x > 0);
+        P.oi1h = v.length >= 2 ? (v[v.length - 1] / v[0] - 1) * 100 : null;
+      } catch (e) { P.oi1h = null; }
+    }
+    // auto-pause on a fast BTC move
+    if (ST.S.pulseOn && isFinite(P.ch15) && Math.abs(P.ch15) >= ST.S.pulseMove && !(P.pauseUntil > Date.now())) {
+      P.pauseUntil = Date.now() + ST.S.pulseMin * 60e3;
+      P.pauseWhy = 'BTC ' + (P.ch15 < 0 ? 'fell ' : 'jumped ') + Math.abs(P.ch15).toFixed(1) + '% in 15 min';
+      if (ST.S.autoOn || ST.autoLive) {
+        toast('Auto trading paused until ' + hhmmN(P.pauseUntil) + ': ' + P.pauseWhy, 'error');
+        try { const n = new Notification(); n.title = 'Gate Radar: auto trading paused'; n.body = P.pauseWhy + '. New trades wait until ' + hhmmN(P.pauseUntil) + '; open trades keep their stop-loss.'; n.sound = 'default'; n.threadIdentifier = 'gate-radar'; Promise.resolve(n.schedule()).catch(() => {}); } catch (e) { /* ignore */ }
+      }
+    }
+  } finally { ST.pulseBusy = false; }
+  post(pulseMsg());
+  return P;
+}
+function pulseMsg() { const P = ST.pulse || {}; return Object.assign({ t: 'pulse', now: Date.now(), on: !!ST.S.pulseOn, move: ST.S.pulseMove, mins: ST.S.pulseMin, filter: ST.S.btcFilter }, P, { paused: P.pauseUntil > Date.now() }); }
+function pulsePaused() { const P = ST.pulse || {}; return P.pauseUntil > Date.now() ? 'Paused until ' + hhmmN(P.pauseUntil) + ': ' + P.pauseWhy + '.' : ''; }
+// Entries the market context rules out: against the BTC trend (when that filter is on) or into crowded funding.
+function pulseSkip(r, d) {
+  const S = ST.S, P = ST.pulse || {};
+  if (S.btcFilter === 'trend' && (P.trend === 'up' && d < 0 || P.trend === 'down' && d > 0)) return 'against BTC trend';
+  if (S.fundMax > 0 && isFinite(r.fr) && (d > 0 ? r.fr * 100 >= S.fundMax : r.fr * 100 <= -S.fundMax)) return 'crowded funding';
+  return '';
 }
 // Picks the best setups and places limit orders until open + pending reaches autoMax.
 function autoPlace(results) {
@@ -1633,6 +1717,7 @@ function autoPlace(results) {
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
   const dayPnl = P.hist.filter(h => h.closedAt >= midnight.getTime()).reduce((a, h) => a + h.pnl, 0);
   if (dayPnl <= -P.start * S.autoStopPct / 100) { ST.autoMsg = 'Daily loss limit reached (' + dayPnl.toFixed(2) + ' USDT). No new trades until tomorrow.'; return 0; }
+  if (pulsePaused()) { ST.autoMsg = pulsePaused() + ' Open trades keep their stop-loss.'; return 0; }
   const cooling = (ex, c) => P.hist.some(h => h.ex === ex && h.c === c && Date.now() - h.closedAt < S.autoCool * 60e3);
   const used = () => P.pos.length + P.ord.length;
   const free = S.autoMax - used();
@@ -1670,8 +1755,414 @@ function autoPlace(results) {
   return placed;
 }
 
-// ---------------------------------------------------------------- real auto trading (Gate only, armed per session)
-function autoLiveMsg() { return { t: 'autolive', on: !!ST.autoLive, msg: ST.autoLiveMsg || '', base: ST.autoBase || 0 }; }
+// ---------------------------------------------------------------- real trading on Binance and Bitget (USDT perpetuals, one-way mode)
+// Gate keeps its own code paths above. Binance uses the USDⓈ-M futures API, where stop-loss / take-profit live in the
+// Algo Order service (POST /fapi/v1/algoOrder). Bitget uses the Classic account futures API (v2 mix).
+const TRADE_EX = ['gate', 'binance', 'bitget'];
+function realEx() { return TRADE_EX.indexOf(ST.S && ST.S.realEx) >= 0 ? ST.S.realEx : 'gate'; }
+function hasTradeKey(ex) { return ex === 'gate' ? !!getKeys() : TRADE_EX.indexOf(ex) >= 0 && !!exCreds(ex); }
+function xKey(ex, c) { return ex === 'gate' ? c : ex + ':' + c; }
+const xRnd = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+async function xCall(ex, method, path, params, body) {
+  const cr = exCreds(ex);
+  if (!cr) throw new Error('Connect your ' + EXN[ex] + ' API key in Settings first');
+  const ts = Math.round(Date.now() + (ST.offsetSec || 0) * 1000);
+  let url, headers, bodyStr = '';
+  if (ex === 'binance') {
+    const q = qstr(Object.assign({}, params || {}, { recvWindow: 10000, timestamp: ts }));
+    url = BINANCE_HOST + path + '?' + q + '&signature=' + toHex(hmacSha256(utf8(cr.secret), utf8(q)));
+    headers = { 'X-MBX-APIKEY': cr.key, 'Accept': 'application/json' };
+  } else {
+    const q = qstr(params || {}), reqPath = path + (q ? '?' + q : '');
+    bodyStr = body ? JSON.stringify(body) : '';
+    headers = {
+      'ACCESS-KEY': cr.key, 'ACCESS-SIGN': b64(hmacSha256(utf8(cr.secret), utf8(String(ts) + method + reqPath + bodyStr))), 'ACCESS-TIMESTAMP': String(ts),
+      'ACCESS-PASSPHRASE': cr.pass || '', 'Content-Type': 'application/json', 'locale': 'en-US', 'Accept': 'application/json'
+    };
+    url = BITGET_HOST + reqPath;
+  }
+  await throttle(ex + '-priv', 110);
+  const req = new Request(url);
+  req.method = method; req.timeoutInterval = 20; req.signed = true; req.headers = headers;
+  if (bodyStr) req.body = bodyStr;
+  let text;
+  try { text = await req.loadString(); }
+  catch (e) { const er = new Error('Network error - check internet (' + errMsg(e) + ')'); er.label = 'NETWORK'; throw er; }
+  const status = (req.response && req.response.statusCode) || 0;
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+  if (status >= 200 && status < 300) {
+    if (ex === 'binance' && !(data && typeof data.code === 'number' && data.code < 0)) return data;
+    if (ex === 'bitget' && data && String(data.code) === '00000') return data.data;
+  }
+  const label = data && data.code !== undefined && data.code !== null ? String(data.code) : 'HTTP_' + status;
+  const msg = (data && (data.msg || data.message)) || String(text || '').slice(0, 140);
+  const er = new Error(EXN[ex] + ' ' + label + (msg ? ': ' + msg : ''));
+  er.label = label;
+  // -1007 / -1006: Binance did not learn the outcome itself, so treat it like a lost reply
+  er.status = /^-100[67]$/.test(label) ? 0 : status;
+  throw er;
+}
+const TX = {
+  binance: {
+    async account() {
+      const r = await Promise.all([xCall('binance', 'GET', '/fapi/v2/balance'), xCall('binance', 'GET', '/fapi/v1/positionSide/dual')]);
+      const u = (Array.isArray(r[0]) ? r[0] : []).find(x => x.asset === 'USDT') || {};
+      const dual = !!(r[1] && String(r[1].dualSidePosition) === 'true');
+      return { total: num(u.balance) + num(u.crossUnPnl), avail: num(u.availableBalance), upnl: num(u.crossUnPnl), dual, pm: dual ? 'Hedge Mode' : 'One-way Mode' };
+    },
+    async positions(c) {
+      const r = await xCall('binance', 'GET', '/fapi/v2/positionRisk', c ? { symbol: c } : {});
+      const row = c && Array.isArray(r) ? r.find(p => p.symbol === c) : null;
+      const out = (Array.isArray(r) ? r : []).filter(p => num(p.positionAmt) !== 0 && (!c || p.symbol === c)).map(p => ({
+        c: p.symbol, size: num(p.positionAmt), sizeS: String(p.positionAmt).replace('-', ''), entry: num(p.entryPrice), mark: num(p.markPrice),
+        upnl: num(p.unRealizedProfit), lev: num(p.leverage), liq: num(p.liquidationPrice), margin: num(p.isolatedMargin) || Math.abs(num(p.notional)) / Math.max(1, num(p.leverage, 1))
+      }));
+      out.mm = row && String(row.marginType).toLowerCase() === 'isolated' ? 'isolated' : 'cross';
+      return out;
+    },
+    async triggers(c) {
+      const r = await xCall('binance', 'GET', '/fapi/v1/openAlgoOrders', c ? { symbol: c } : {});
+      return (Array.isArray(r) ? r : []).filter(o => !c || o.symbol === c).map(o => ({
+        id: String(o.algoId), c: o.symbol, kind: /^STOP/.test(String(o.orderType)) ? 'sl' : /^TAKE_PROFIT/.test(String(o.orderType)) ? 'tp' : 'x',
+        price: num(o.triggerPrice), mine: /^gr/.test(String(o.clientAlgoId || '')), at: num(o.createTime)
+      }));
+    },
+    async levMax(c) {
+      try {
+        const r = await xCall('binance', 'GET', '/fapi/v1/leverageBracket', { symbol: c });
+        const row = Array.isArray(r) ? r.find(x => x.symbol === c) || r[0] : r, b = row && row.brackets && row.brackets[0];
+        if (b) return { max: num(b.initialLeverage, 20), mmr: num(b.maintMarginRatio, 0.005) };
+      } catch (e) { console.log('leverage bracket: ' + errMsg(e)); }
+      return { max: 20, mmr: 0.005 };
+    },
+    async setLeverage(c, lev) { await xCall('binance', 'POST', '/fapi/v1/leverage', { symbol: c, leverage: lev }); },
+    async entry(c, d, qtyS, priceS, cid) {
+      const o = await xCall('binance', 'POST', '/fapi/v1/order', { symbol: c, side: d > 0 ? 'BUY' : 'SELL', type: 'LIMIT', timeInForce: 'IOC', quantity: qtyS, price: priceS, newClientOrderId: cid, newOrderRespType: 'RESULT' });
+      return { filled: num(o && o.executedQty), avg: num(o && o.avgPrice), known: true };
+    },
+    // Close-position stop / take-profit on the mark price. With qtyS it is a reduce-only stop of that size instead (used when moving the stop).
+    async trig(c, d, kind, priceS, qtyS) {
+      const p = { algoType: 'CONDITIONAL', symbol: c, side: d > 0 ? 'SELL' : 'BUY', type: kind === 'sl' ? 'STOP_MARKET' : 'TAKE_PROFIT_MARKET', triggerPrice: priceS, workingType: 'MARK_PRICE', priceProtect: 'true', clientAlgoId: 'gr' + kind + xRnd() };
+      if (qtyS) { p.quantity = qtyS; p.reduceOnly = 'true'; } else p.closePosition = 'true';
+      const r = await xCall('binance', 'POST', '/fapi/v1/algoOrder', p);
+      return String((r && r.algoId) || '');
+    },
+    // A second close-position stop on the same side is refused, so the new stop is reduce-only by size; the old one goes after it is in place.
+    async moveSl(c, d, priceS, pos) {
+      const old = (await this.triggers(c)).filter(x => x.kind === 'sl');
+      const id = await this.trig(c, d, 'sl', priceS, pos.sizeS);
+      for (const o of old) if (o.id !== id) { try { await this.cancelTrig(c, o.id); } catch (e) { console.log('old stop: ' + errMsg(e)); } }
+    },
+    async cancelTrig(c, id) { await xCall('binance', 'DELETE', '/fapi/v1/algoOrder', { algoId: id }); },
+    async cancelAllTrig(c) { await xCall('binance', 'DELETE', '/fapi/v1/algoOpenOrders', { symbol: c }); },
+    async close(c) {
+      const p = (await this.positions(c))[0];
+      if (p) await xCall('binance', 'POST', '/fapi/v1/order', { symbol: c, side: p.size > 0 ? 'SELL' : 'BUY', type: 'MARKET', quantity: p.sizeS, reduceOnly: 'true', newClientOrderId: 'grclose' + xRnd(), newOrderRespType: 'RESULT' });
+      try { await this.cancelAllTrig(c); } catch (e) { console.log('cancel triggers: ' + errMsg(e)); }
+    },
+    async reduce(c, d, qtyS, priceS) {
+      const o = await xCall('binance', 'POST', '/fapi/v1/order', { symbol: c, side: d > 0 ? 'SELL' : 'BUY', type: 'LIMIT', timeInForce: 'IOC', quantity: qtyS, price: priceS, reduceOnly: 'true', newClientOrderId: 'grtp1' + xRnd(), newOrderRespType: 'RESULT' });
+      return num(o && o.executedQty);
+    }
+  },
+  bitget: {
+    async account() {
+      const a = await xCall('bitget', 'GET', '/api/v2/mix/account/accounts', { productType: 'USDT-FUTURES' });
+      const u = (Array.isArray(a) ? a : []).find(x => String(x.marginCoin).toUpperCase() === 'USDT') || {};
+      let pm = '';
+      try { const s = await xCall('bitget', 'GET', '/api/v2/mix/account/account', { symbol: 'BTCUSDT', productType: 'USDT-FUTURES', marginCoin: 'USDT' }); pm = String((s && s.posMode) || ''); }
+      catch (e) { console.log('bitget posMode: ' + errMsg(e)); }
+      return { total: num(u.accountEquity) || num(u.usdtEquity), avail: num(u.crossedMaxAvailable) || num(u.available), upnl: num(u.unrealizedPL), dual: pm === 'hedge_mode', pm: pm === 'hedge_mode' ? 'Hedge mode' : 'One-way mode' };
+    },
+    async positions(c) {
+      const r = c ? await xCall('bitget', 'GET', '/api/v2/mix/position/single-position', { symbol: c, productType: 'USDT-FUTURES', marginCoin: 'USDT' })
+        : await xCall('bitget', 'GET', '/api/v2/mix/position/all-position', { productType: 'USDT-FUTURES', marginCoin: 'USDT' });
+      return (Array.isArray(r) ? r : []).filter(p => num(p.total) > 0 && (!c || p.symbol === c)).map(p => {
+        const L = String(p.holdSide) !== 'short';
+        return { c: p.symbol, size: (L ? 1 : -1) * num(p.total), sizeS: String(p.total), entry: num(p.openPriceAvg), mark: num(p.markPrice), upnl: num(p.unrealizedPL), lev: num(p.leverage), liq: num(p.liquidationPrice), margin: num(p.marginSize) };
+      });
+    },
+    async triggers(c) {
+      const r = await xCall('bitget', 'GET', '/api/v2/mix/order/orders-plan-pending', Object.assign({ productType: 'USDT-FUTURES', planType: 'profit_loss' }, c ? { symbol: c } : {}));
+      return ((r && r.entrustedList) || []).filter(o => !c || o.symbol === c).map(o => ({
+        id: String(o.orderId), c: o.symbol, kind: /loss/.test(String(o.planType)) ? 'sl' : /profit/.test(String(o.planType)) ? 'tp' : 'x', price: num(o.triggerPrice),
+        planType: o.planType, mine: /^gr/.test(String(o.clientOid || '')), at: num(o.cTime)
+      }));
+    },
+    async levMax(c) { const sp = specOf('bitget', c) || {}; return { max: num(sp.leverage_max, 20), mmr: 0.005 }; },
+    async setLeverage(c, lev) { await xCall('bitget', 'POST', '/api/v2/mix/account/set-leverage', null, { symbol: c, productType: 'USDT-FUTURES', marginCoin: 'USDT', leverage: String(lev) }); },
+    async entry(c, d, qtyS, priceS, cid) {
+      const r = await xCall('bitget', 'POST', '/api/v2/mix/order/place-order', null, { symbol: c, productType: 'USDT-FUTURES', marginMode: 'crossed', marginCoin: 'USDT', size: qtyS, price: priceS, side: d > 0 ? 'buy' : 'sell', orderType: 'limit', force: 'ioc', clientOid: cid });
+      // The reply only has the order id: read what actually filled from the order itself.
+      for (let k = 0; k < 4; k++) {
+        try {
+          const o = await xCall('bitget', 'GET', '/api/v2/mix/order/detail', { symbol: c, productType: 'USDT-FUTURES', orderId: r && r.orderId });
+          const stt = String((o && o.state) || '');
+          if (stt && stt !== 'live' && stt !== 'new' && stt !== 'init') return { filled: num(o.baseVolume), avg: num(o.priceAvg), known: true };
+        } catch (e) { console.log('bitget order detail: ' + errMsg(e)); }
+        await sleep(600);
+      }
+      return { filled: 0, avg: 0, known: false };
+    },
+    async trig(c, d, kind, priceS) {
+      const r = await xCall('bitget', 'POST', '/api/v2/mix/order/place-tpsl-order', null, {
+        marginCoin: 'USDT', productType: 'USDT-FUTURES', symbol: c, planType: kind === 'sl' ? 'pos_loss' : 'pos_profit', triggerPrice: priceS, triggerType: 'mark_price', executePrice: '0',
+        holdSide: d > 0 ? 'buy' : 'sell', clientOid: 'gr' + kind + xRnd()
+      });
+      return String((r && r.orderId) || '');
+    },
+    async moveSl(c, d, priceS) {
+      const sl = (await this.triggers(c)).find(x => x.kind === 'sl');
+      if (!sl) { await this.trig(c, d, 'sl', priceS); return; }
+      await xCall('bitget', 'POST', '/api/v2/mix/order/modify-tpsl-order', null, { orderId: sl.id, marginCoin: 'USDT', productType: 'USDT-FUTURES', symbol: c, triggerPrice: priceS, triggerType: 'mark_price', executePrice: '0', size: '' });
+    },
+    async cancelTrig(c, id, planType) { await xCall('bitget', 'POST', '/api/v2/mix/order/cancel-plan-order', null, { orderIdList: [{ orderId: id }], symbol: c, productType: 'USDT-FUTURES', marginCoin: 'USDT', planType: planType || 'pos_loss' }); },
+    async cancelAllTrig(c) { for (const t of await this.triggers(c)) { try { await this.cancelTrig(c, t.id, t.planType); } catch (e) { console.log('cancel ' + t.id + ': ' + errMsg(e)); } } },
+    async close(c) {
+      await xCall('bitget', 'POST', '/api/v2/mix/order/close-positions', null, { symbol: c, productType: 'USDT-FUTURES' });
+      try { await this.cancelAllTrig(c); } catch (e) { console.log('cancel triggers: ' + errMsg(e)); }
+    },
+    async reduce(c, d, qtyS, priceS) {
+      const before = (await this.positions(c))[0];
+      await xCall('bitget', 'POST', '/api/v2/mix/order/place-order', null, { symbol: c, productType: 'USDT-FUTURES', marginMode: 'crossed', marginCoin: 'USDT', size: qtyS, price: priceS, side: d > 0 ? 'sell' : 'buy', orderType: 'limit', force: 'ioc', reduceOnly: 'YES', clientOid: 'grtp1' + xRnd() });
+      await sleep(400);
+      const after = (await this.positions(c))[0];
+      return before ? Math.abs(before.size) - (after ? Math.abs(after.size) : 0) : 0;
+    }
+  }
+};
+function bestPx(ob, d, fallback) {
+  const bid = ob && ob.bids && ob.bids[0] ? num(ob.bids[0][0]) : 0, ask = ob && ob.asks && ob.asks[0] ? num(ob.asks[0][0]) : 0;
+  if (d > 0 && ask > 0) return ask;
+  if (d < 0 && bid > 0) return bid;
+  return bid > 0 && ask > 0 ? (bid + ask) / 2 : fallback;
+}
+async function previewX(ex, sig, isSw, rid, Sov, capture) {
+  const T = TX[ex], c = sig.c;
+  const r = await Promise.all([T.account(), T.positions(c), T.levMax(c), ADP[ex].book(c).catch(() => null)]);
+  const acct = r[0], spec = Object.assign({}, specOf(ex, c) || {}, { leverage_max: r[2].max, maintenance_rate: r[2].mmr });
+  const d0 = isSw ? sig.sweep.d : sig.d, price = bestPx(r[3], d0, sig.price);
+  if (!(price > 0)) throw new Error('No live price for ' + c + ' on ' + EXN[ex]);
+  let basis = sig, stop = null;
+  if (isSw) {
+    const sw = sig.sweep;
+    stop = sw.stop;
+    const slPct = (price - stop) * sw.d / price;
+    if (!(slPct > 0)) throw new Error('Price is already past the sweep stop (' + sw.slS + ') - the setup failed.');
+    basis = { c, d: sw.d, plan: { slPct, tpPct: slPct * ST.S.tpR } };
+  }
+  const plan = sizeOrder(basis, spec, { available: acct.avail }, Sov || ST.S, price);
+  plan.unitBase = true; plan.ex = ex; plan.mm = ex === 'bitget' ? 'cross' : (r[1].mm || 'cross');
+  if (isSw && plan.slPct > 0.015) plan.errors.push('Price moved away from the sweep: the stop is now ' + (plan.slPct * 100).toFixed(2) + '% away, too wide for this setup.');
+  if (isSw) {
+    const slip = Math.min(ST.S.maxSlipPct / 100, 0.25 * plan.slPct), tk2 = spec.order_price_round || '0.0001';
+    plan.limitS = priceStr(basis.d > 0 ? price * (1 + slip) : price * (1 - slip), tk2, basis.d > 0 ? 'ceil' : 'floor');
+    plan.notes.push('Entry slippage capped at ' + (slip * 100).toFixed(2) + '% because the stop is fixed at the wick');
+  }
+  if (acct.dual) plan.errors.unshift('Your ' + EXN[ex] + ' futures account is in ' + acct.pm + '. Switch it to One-way in the ' + EXN[ex] + ' app to trade from here.');
+  if (r[1].length) plan.errors.unshift('You already have an open ' + c + ' position on ' + EXN[ex] + '. Close it first.');
+  const now = Date.now();
+  for (const k of Object.keys(ST.previews)) if (now - ST.previews[k].at > 120e3) delete ST.previews[k];
+  const pid = 'p' + now.toString(36) + Math.random().toString(36).slice(2, 6), dir = basis.d > 0 ? 'LONG' : 'SHORT';
+  ST.previews[pid] = { at: now, ex, c, d: basis.d, dir, plan, spec, setup: isSw ? 'sweep' : 'trend', stop };
+  if (capture) return pid;
+  post({ t: 'preview', pid, rid, c, ex, dir, setup: isSw ? 'sweep' : 'trend', plan: Object.assign({}, plan), testnet: false });
+}
+async function doOrderX(pv, pid, silent) {
+  const ex = pv.ex, T = TX[ex];
+  if (ST.orderBusy) throw new Error('Another order is still running');
+  ST.orderBusy = true;
+  ST.lastFill = null;
+  const steps = [];
+  const step = (ok, text) => { steps.push({ ok, text }); if (!silent) post({ t: 'orderStep', pid, steps: steps.slice() }); };
+  const c = pv.c, d = pv.d, spec = pv.spec, P = pv.plan, tick = spec.order_price_round || '0.0001';
+  let opened = false, slOk = false, unknown = false;
+  try {
+    // Stops left from an earlier trade on this coin must never act on the new position.
+    try { if ((await T.triggers(c)).length) await T.cancelAllTrig(c); } catch (e) { console.log('old triggers: ' + errMsg(e)); }
+    await T.setLeverage(c, P.lev);
+    step(true, 'Leverage set to ' + P.lev + 'x');
+    const last = bestPx(await ADP[ex].book(c).catch(() => null), d, P.price);
+    let slip = ST.S.maxSlipPct / 100;
+    if (pv.setup === 'sweep') {
+      const liveRisk = (last - pv.stop) * d / last;
+      if (!(liveRisk > 0)) { step(false, 'Price is already past the sweep stop. No order was sent.'); return; }
+      if (liveRisk > P.slPct * 1.3) { step(false, 'Price moved away from the sweep since the preview (stop now ' + (liveRisk * 100).toFixed(2) + '% away vs ' + (P.slPct * 100).toFixed(2) + '%). No order was sent - prepare again.'); return; }
+      slip = Math.min(slip, 0.25 * P.slPct);
+    }
+    const limit = d > 0 ? roundStep(last * (1 + slip), tick, 'ceil') : roundStep(last * (1 - slip), tick, 'floor');
+    let res = null;
+    try { res = await T.entry(c, d, sizeStr(P.size, spec), priceStr(limit, tick), 'gr' + pid); }
+    catch (e) {
+      if (!unclear(e)) throw e;
+      step(false, 'No clear reply from ' + EXN[ex] + ' for the entry (' + errMsg(e) + '). Checking the position...');
+    }
+    // The position is the truth about what filled.
+    let ps = null;
+    for (let k = 0; k < 3 && !ps; k++) { try { ps = await T.positions(c); } catch (e) { await sleep(1500); } }
+    if (!ps) { unknown = true; step(false, 'Could not confirm whether the entry filled. Check ' + c + ' in the ' + EXN[ex] + ' app now.'); return; }
+    let p = ps[0];
+    if (!p && res && res.filled > 0) {
+      for (let k = 0; k < 3 && !p; k++) { await sleep(800); try { p = (await T.positions(c))[0]; } catch (e) { /* keep trying */ } }
+      if (!p) { unknown = true; step(false, EXN[ex] + ' reported a fill but the position is not visible yet. Check ' + c + ' in the ' + EXN[ex] + ' app now.'); return; }
+    }
+    if (!p || Math.sign(p.size) !== d) {
+      if (res && res.known === false) { unknown = true; step(false, 'Could not confirm the entry. Check ' + c + ' in the ' + EXN[ex] + ' app now.'); return; }
+      step(false, res ? 'Entry not filled - price moved more than ' + (slip * 100).toFixed(2) + '%. No position was opened.' : 'The entry did not fill. No position was opened.');
+      return;
+    }
+    opened = true;
+    const fill = p.entry > 0 ? p.entry : res && res.avg > 0 ? res.avg : last;
+    step(true, (d > 0 ? 'Bought ' : 'Sold ') + p.sizeS + ' ' + (P.base || '') + ' at ' + priceStr(fill, tick));
+    let slP = fill * (1 - d * P.slPct), tpP = fill * (1 + d * P.tpPct);
+    if (pv.setup === 'sweep') {
+      slP = pv.stop;
+      const risk = (fill - slP) * d;
+      if (!(risk > 0)) { step(false, 'The fill is already past the sweep stop ' + priceStr(slP, tick) + '. Close this position.'); return; }
+      tpP = fill + d * risk * (P.tpPct / P.slPct);
+    }
+    ST.lastFill = { ex, c, d, fill, slP, tpP, filled: Math.abs(p.size), tick, spec, setup: pv.setup };
+    try { await T.trig(c, d, 'sl', priceStr(slP, tick, d > 0 ? 'floor' : 'ceil')); slOk = true; step(true, 'Stop-loss set at ' + priceStr(slP, tick, d > 0 ? 'floor' : 'ceil')); }
+    catch (e) { step(false, 'Stop-loss FAILED: ' + errMsg(e)); }
+    try { await T.trig(c, d, 'tp', priceStr(tpP, tick)); step(true, 'Take-profit set at ' + priceStr(tpP, tick)); }
+    catch (e) { step(false, 'Take-profit failed: ' + errMsg(e)); }
+  } catch (e) {
+    step(false, errMsg(e));
+  } finally {
+    ST.orderBusy = false;
+    ST.nextAcctAt = 0;
+    const done = { t: 'orderDone', pid, c, ex, ok: opened && slOk, opened, unknown, needClose: (opened && !slOk) || unknown, steps: steps.slice() };
+    ST.lastDone = done;
+    if (silent) notifyOrderResult(done);
+    else { post(done); if (ST.closed) notifyOrderResult(done); }
+  }
+}
+async function closeX(ex, c) {
+  ST.closeBusy = true;
+  try { await TX[ex].close(c); toast(c.replace(/_?USDT$/, '') + ' position closed at market on ' + EXN[ex], 'ok'); }
+  finally { ST.closeBusy = false; ST.nextAcctAt = 0; }
+}
+async function closeAny(ex, c) { return ex === 'gate' ? doClose(c) : closeX(ex, c); }
+// Positions with their stop-loss / take-profit prices, the same shape the screen uses for Gate.
+async function xPositions(ex, pos) {
+  const T = TX[ex], out = [];
+  for (const p of pos) {
+    let tr = null;
+    try { tr = await T.triggers(p.c); } catch (e) { console.log(ex + ' triggers ' + p.c + ': ' + errMsg(e)); }
+    const sp = specOf(ex, p.c) || {}, tk = sp.order_price_round || '0.0001';
+    out.push({
+      c: p.c, id: ex + ':' + p.c, ex, size: p.size, sizeS: p.sizeS, unit: sp.base || p.c.replace(/USDT$/, ''), entry: priceStr(p.entry, tk), mark: priceStr(p.mark, tk),
+      upnl: p.upnl, margin: p.margin, lev: p.lev, liq: p.liq, slKnown: !!tr,
+      sl: tr ? tr.filter(t => t.kind === 'sl').map(t => priceStr(t.price, tk)) : [], tp: tr ? tr.filter(t => t.kind === 'tp').map(t => priceStr(t.price, tk)) : []
+    });
+  }
+  return out;
+}
+// Our own stops on coins that no longer have a position (stopped out, closed in the exchange app) are removed,
+// so they can never act on a later position. Re-checked per coin, and never while an order is being placed.
+async function sweepOrphansX(ex, pos) {
+  if (ST.orderBusy || ST.autoBusy) return;
+  ST.orphX = ST.orphX || {};
+  if (Date.now() - (ST.orphX[ex] || 0) < 60e3) return;
+  ST.orphX[ex] = Date.now();
+  const T = TX[ex], held = {};
+  pos.forEach(p => { held[p.c] = 1; });
+  let all = [];
+  try { all = await T.triggers(null); } catch (e) { console.log('orphan check: ' + errMsg(e)); return; }
+  const bySym = {};
+  all.filter(t => t.mine && !held[t.c] && (!t.at || Date.now() - t.at > 120e3)).forEach(t => { (bySym[t.c] = bySym[t.c] || []).push(t); });
+  for (const c of Object.keys(bySym)) {
+    try { if ((await T.positions(c)).length) continue; } catch (e) { continue; }
+    for (const t of bySym[c]) { try { await T.cancelTrig(c, t.id, t.planType); } catch (e) { console.log('orphan cancel: ' + errMsg(e)); } }
+  }
+}
+// Trailing stop, break-even and partial take-profit for Binance / Bitget trades opened by auto trading.
+async function manageLiveX(ex, pos) {
+  const S = ST.S, T = TX[ex];
+  for (const k of Object.keys(ST.atr)) {
+    const t = ST.atr[k];
+    if (t.ex !== ex) continue;
+    const c = t.c, p = pos.find(x => x.c === c && x.size !== 0);
+    if (!p) {
+      // The trade is over (stop, target or closed in the app): remove this app's remaining stop / target on the coin.
+      delete ST.atr[k]; ST.coolLive[k] = Date.now();
+      try { if (!(await T.positions(c)).length) for (const o of (await T.triggers(c)).filter(x => x.mine)) await T.cancelTrig(c, o.id, o.planType); } catch (e) { console.log('cleanup ' + c + ': ' + errMsg(e)); }
+      continue;
+    }
+    const mark = p.mark, d = t.d;
+    if (!(mark > 0) || !(t.risk1 > 0)) continue;
+    t.best = d > 0 ? Math.max(t.best, mark) : Math.min(t.best, mark);
+    const R = (mark - t.entry) * d / t.risk1, Rbest = (t.best - t.entry) * d / t.risk1;
+    try {
+      if (S.partialPct > 0 && !t.partial && R >= S.partialAt && t.tries < 3) {
+        t.tries++;
+        const spec = t.spec || {}, step0 = num(spec.order_size_min, 1) || 1, dec = !!spec.enable_decimal && step0 < 1, full = Math.abs(p.size);
+        let q = full * S.partialPct / 100;
+        q = dec ? Math.floor(q / step0 + 1e-9) * step0 : Math.floor(q + 1e-9);
+        if (q >= num(spec.min_qty, step0) && q < full) {
+          const lim = d > 0 ? roundStep(mark * 0.997, t.tick, 'floor') : roundStep(mark * 1.003, t.tick, 'ceil');
+          const got = await T.reduce(c, d, sizeStr(q, spec), priceStr(lim, t.tick));
+          if (got > 0) { t.partial = true; toast('Took partial profit on ' + c.replace(/_?USDT$/, '') + ' (' + EXN[ex] + ')', 'ok'); }
+        } else t.partial = true;
+      }
+      let want = null;
+      if (t.partial) want = t.entry * (1 + d * 2 * t.fr);
+      if (S.trailMode !== 'off' && Rbest >= S.trailAt) {
+        const be = t.entry * (1 + d * 2 * t.fr);
+        want = want === null ? be : (d > 0 ? Math.max(want, be) : Math.min(want, be));
+        if (S.trailMode === 'trail') { const tr = t.best - d * S.trailDist * t.risk1; want = d > 0 ? Math.max(want, tr) : Math.min(want, tr); }
+        t.beOn = true;
+      }
+      if (want !== null) {
+        const tickN = num(t.tick, 0.0001), better = d > 0 ? want - t.sl : t.sl - want, safe = d > 0 ? want < mark - tickN : want > mark + tickN;
+        if (better > 0.1 * t.risk1 * (t.beOn && t.sl !== t.entry ? 1 : 0.0001) && safe) {
+          const nsl = parseFloat(roundStep(want, t.tick, d > 0 ? 'floor' : 'ceil'));
+          const cur = (await T.positions(c))[0];
+          if (cur) { await T.moveSl(c, d, priceStr(nsl, t.tick), cur); t.sl = nsl; }
+        }
+      }
+    } catch (e) { console.log('manage ' + ex + ' ' + c + ': ' + errMsg(e)); }
+  }
+}
+async function refreshAccountX(ex) {
+  if (ST.acctBusy) return;
+  ST.acctBusy = true;
+  let wait = 20000;
+  try {
+    const T = TX[ex], r = await Promise.all([T.account(), T.positions()]);
+    const acct = r[0], pos = r[1];
+    eqSample(acct.total, ex);
+    if (!ST.S.paper) {
+      try { if (Object.keys(ST.atr).some(k => ST.atr[k].ex === ex)) await manageLiveX(ex, pos); } catch (e) { console.log('manage: ' + errMsg(e)); }
+      try { await sweepOrphansX(ex, pos); } catch (e) { console.log('orphans: ' + errMsg(e)); }
+      if (Object.keys(ST.atr).some(k => ST.atr[k].ex === ex)) wait = 12000;
+    }
+    const positions = await xPositions(ex, pos);
+    if (ex === realEx()) { noteAcct(ex, acct, positions); ST.posList = positions.map(p => p.id); }
+    post({ t: 'account', ex, acct: { total: acct.total, avail: acct.avail, upnl: acct.upnl, cur: 'USDT' }, mode: { dual: acct.dual, pm: acct.pm }, positions, testnet: false, eq: eqSeries(ex), restN: 0 });
+  } catch (e) {
+    if (/^(-2014|-2015|-1022|40037|40006|40012|40009|HTTP_401|HTTP_403)$/.test(String(e.label || ''))) wait = 120000;
+    post({ t: 'account', ex, error: errMsg(e), testnet: false });
+  } finally {
+    ST.acctBusy = false;
+    ST.nextAcctAt = acctTarget() === ex ? Date.now() + wait : 0;
+  }
+}
+// What auto trading needs to know before it opens anything, for whichever exchange is the real one.
+async function realSnap(ex) {
+  if (ex === 'gate') {
+    const g = privateClient(), base = '/futures/' + SETTLE;
+    const r = await Promise.all([g.get(base + '/accounts'), g.get(base + '/positions', { holding: 'true' }), g.get(base + '/price_orders', { status: 'open' })]);
+    return { acct: slimAccount(r[0]), dual: modeInfo(r[0]).dual, pm: modeInfo(r[0]).pm, pos: slimPositions(r[1], r[2]).map(p => Object.assign({ slKnown: true }, p)), g };
+  }
+  const T = TX[ex], r = await Promise.all([T.account(), T.positions()]);
+  return { acct: { total: r[0].total, avail: r[0].avail }, dual: r[0].dual, pm: r[0].pm, pos: await xPositions(ex, r[1]) };
+}
+
+// ---------------------------------------------------------------- real auto trading (armed per session)
+function autoLiveMsg() {
+  ST.statusAt = 0; return { t: 'autolive', on: !!ST.autoLive, msg: ST.autoLiveMsg || '', base: ST.autoBase || 0 }; }
 function autoStop(msg) {
   const was = ST.autoLive;
   ST.autoLive = false; ST.autoLiveMsg = msg;
@@ -1687,13 +2178,15 @@ async function autoArm(on, word) {
   if (WEB) throw new Error('Real trading is not available in the Safari version.');
   if (ST.S.paper) throw new Error('Turn Paper trading OFF first, then arm real auto trading.');
   if (String(word).trim().toUpperCase() !== 'AUTO') throw new Error('Type AUTO to confirm.');
-  const g = privateClient(), a = await g.get('/futures/' + SETTLE + '/accounts');
-  if (modeInfo(a).dual) throw new Error('Set your Gate futures position mode to One-way first.');
-  const acct = slimAccount(a);
-  if (!(acct.avail > 0)) throw new Error('No available USDT in your futures account.');
+  const ex = realEx();
+  if (!hasTradeKey(ex)) throw new Error('Connect your ' + EXN[ex] + ' API key in Settings first.');
+  const snap = await realSnap(ex);
+  if (snap.dual) throw new Error('Set your ' + EXN[ex] + ' futures position mode to One-way first.');
+  const acct = snap.acct;
+  if (!(acct.avail > 0)) throw new Error('No available USDT in your ' + EXN[ex] + ' futures account.');
   if (ST.S.autoMargin > acct.avail * 0.25) throw new Error('Margin per trade (' + ST.S.autoMargin + ') is more than 25% of your free balance (' + fmtNum(acct.avail, 2) + '). Lower it in Settings.');
-  ST.autoLive = true; ST.autoBase = acct.total; ST.autoFails = 0;
-  ST.autoLiveMsg = 'Armed on ' + (ST.S.testnet ? 'testnet' : 'your real account') + '. It starts with the next scan and stops at -' + ST.S.autoStopPct + '% equity.';
+  ST.autoLive = true; ST.autoEx = ex; ST.autoBase = acct.total; ST.autoFails = 0;
+  ST.autoLiveMsg = 'Armed on ' + (ex === 'gate' && ST.S.testnet ? 'Gate testnet' : EXN[ex] + ', real money') + '. It starts with the next scan and stops at -' + ST.S.autoStopPct + '% equity.';
   post(autoLiveMsg());
   ST.nextScanAt = 0;
 }
@@ -1715,40 +2208,45 @@ async function placeRest(g, pid) {
   ST.rest[String(o.id)] = info;
 }
 async function liveAuto(results) {
-  const S = ST.S;
+  const S = ST.S, ex = realEx();
   if (!ST.autoLive || ST.autoBusy) return;
   if (WEB || S.paper) { autoStop('Mode changed (paper or browser).'); return; }
+  if (ex !== (ST.autoEx || 'gate')) { autoStop('The real trading exchange changed.'); return; }
   ST.autoBusy = true;
   try {
-    const g = privateClient(), base = '/futures/' + SETTLE;
-    const r = await Promise.all([g.get(base + '/accounts'), g.get(base + '/positions', { holding: 'true' }), g.get(base + '/price_orders', { status: 'open' })]);
-    const acct = slimAccount(r[0]);
-    if (modeInfo(r[0]).dual) { autoStop('Gate position mode is not One-way.'); return; }
+    const xn = EXN[ex], snap = await realSnap(ex), acct = snap.acct, pos = snap.pos;
+    if (snap.dual) { autoStop(xn + ' position mode is not One-way.'); return; }
     if (ST.autoBase > 0 && acct.total <= ST.autoBase * (1 - S.autoStopPct / 100)) { autoStop('Equity fell ' + S.autoStopPct + '% from ' + fmtNum(ST.autoBase, 2) + ' to ' + fmtNum(acct.total, 2) + ' USDT.'); return; }
-    const pos = slimPositions(r[1], r[2]);
-    const bare = pos.filter(p => !p.sl.length);
-    if (bare.length) { autoStop(bare[0].c.replace('_USDT', '') + ' has no stop-loss on Gate. Add one or close it, then arm again.'); return; }
-    const held = {};
+    const bare = pos.filter(p => p.slKnown && !p.sl.length);
+    if (bare.length) { autoStop(bare[0].c.replace(/_?USDT$/, '') + ' has no stop-loss on ' + xn + '. Add one or close it, then start again.'); return; }
+    if (pos.some(p => !p.slKnown)) {
+      ST.autoFails = (ST.autoFails || 0) + 1;
+      if (ST.autoFails >= 3) { autoStop('Stop-loss checks keep failing on ' + xn + '.'); return; }
+      ST.autoLiveMsg = 'Could not check the stop-losses on ' + xn + '; no new trades this round.'; post(autoLiveMsg()); return;
+    }
+    const held = {}, useRest = ex === 'gate';
     pos.forEach(p => { held[p.c] = 1; });
-    Object.keys(ST.rest).forEach(k => { held[ST.rest[k].c] = 1; });
-    const restN = Object.keys(ST.rest).length;
+    if (useRest) Object.keys(ST.rest).forEach(k => { held[ST.rest[k].c] = 1; });
+    const restN = useRest ? Object.keys(ST.rest).length : 0;
     let free = S.autoMax - pos.length - restN;
+    if (pulsePaused()) { ST.autoLiveMsg = pulsePaused() + ' Open trades keep their stop-loss.'; post(autoLiveMsg()); return; }
     if (S.autoMargin > acct.avail * 0.25) { ST.autoLiveMsg = 'Waiting: margin per trade is over 25% of free balance (' + fmtNum(acct.avail, 2) + ').'; post(autoLiveMsg()); return; }
     if (free <= 0) { ST.autoLiveMsg = 'Full: ' + (pos.length + restN) + '/' + S.autoMax + ' (' + pos.length + ' open' + (restN ? ', ' + restN + ' waiting limit' : '') + '). Waiting for one to close.'; post(autoLiveMsg()); return; }
-    const cands = autoCands(results.filter(x => x.ex === 'gate' && !held[x.c]), { autoEx: 'gate' });
+    const cands = autoCands(results.filter(x => x.ex === ex && !held[x.c]), { autoEx: ex });
     const Sa = Object.assign({}, S, { leverage: S.autoLev, riskPct: 100, maxMarginPct: S.autoMargin / Math.max(acct.avail, 1) * 100 });
     let placed = 0;
     for (const x of cands) {
       if (free <= 0 || !ST.autoLive) break;
       if (held[x.r.c]) continue;
-      if (S.autoCool > 0 && ST.coolLive[x.r.c] && Date.now() - ST.coolLive[x.r.c] < S.autoCool * 60e3) continue;
+      const ck = xKey(ex, x.r.c);
+      if (S.autoCool > 0 && ST.coolLive[ck] && Date.now() - ST.coolLive[ck] < S.autoCool * 60e3) continue;
       let pid;
       try { pid = await doPreview(x.r.id, 'auto', x.setup, Sa, true); } catch (e) { console.log('auto preview ' + x.r.c + ': ' + errMsg(e)); continue; }
       const pv = ST.previews[pid];
       if (!pv || pv.plan.errors.length) continue;
       if (pv.plan.maxLoss > acct.total * S.riskPct / 100 * 1.25) continue;
-      if (S.autoRest) {
-        try { await placeRest(g, pid); placed++; free--; held[x.r.c] = 1; ST.autoFails = 0; ST.nextAcctAt = 0; }
+      if (S.autoRest && useRest) {
+        try { await placeRest(snap.g, pid); placed++; free--; held[x.r.c] = 1; ST.autoFails = 0; ST.nextAcctAt = 0; }
         catch (e) { ST.autoFails = (ST.autoFails || 0) + 1; console.log('rest order ' + x.r.c + ': ' + errMsg(e)); if (ST.autoFails >= 3) { autoStop('3 orders in a row failed.'); return; } }
         continue;
       }
@@ -1757,13 +2255,13 @@ async function liveAuto(results) {
       if (done.opened) { placed++; free--; held[x.r.c] = 1; ST.autoFails = 0; if (done.ok && ST.lastFill && ST.lastFill.c === x.r.c) autoRegister(ST.lastFill); }
       else ST.autoFails = (ST.autoFails || 0) + 1;
       if (done.needClose) {
-        try { await doClose(x.r.c); } catch (e) { console.log('auto close: ' + errMsg(e)); }
-        autoStop(x.r.c.replace('_USDT', '') + ' opened without a confirmed stop-loss. I tried to close it - check Gate now.');
+        try { await closeAny(ex, x.r.c); } catch (e) { console.log('auto close: ' + errMsg(e)); }
+        autoStop(x.r.c.replace(/_?USDT$/, '') + ' opened without a confirmed stop-loss. I tried to close it - check ' + xn + ' now.');
         return;
       }
       if (ST.autoFails >= 3) { autoStop('3 orders in a row failed.'); return; }
     }
-    ST.autoLiveMsg = (pos.length + restN + placed) + '/' + S.autoMax + ' trades' + (placed ? (S.autoRest ? ' · placed ' : ' · opened ') + placed + (S.autoRest ? ' limit' : ' now') : cands.length ? ' · no setup fit this time' : ' · no setup passes your filters');
+    ST.autoLiveMsg = (pos.length + restN + placed) + '/' + S.autoMax + ' trades on ' + xn + (placed ? (S.autoRest && useRest ? ' · placed ' : ' · opened ') + placed + (S.autoRest && useRest ? ' limit' : ' now') : cands.length ? ' · no setup fit this time' : ' · no setup passes your filters');
     post(autoLiveMsg());
   } catch (e) {
     ST.autoFails = (ST.autoFails || 0) + 1;
@@ -1776,7 +2274,8 @@ async function liveAuto(results) {
 ST.atr = {}; ST.rest = {}; ST.coolLive = {};
 const REST_TAG = 't-grauto';
 function autoRegister(f, extra) {
-  ST.atr[f.c] = Object.assign({ d: f.d, entry: f.fill, sl: f.slP, tp: f.tpP, risk1: Math.abs(f.fill - f.slP), tick: f.tick, spec: f.spec, fr: num(f.spec && f.spec.taker_fee_rate, 0.0005), partial: false, beOn: false, best: f.fill, tries: 0 }, extra || {});
+  const ex = f.ex || 'gate';
+  ST.atr[xKey(ex, f.c)] = Object.assign({ ex, c: f.c, d: f.d, entry: f.fill, sl: f.slP, tp: f.tpP, risk1: Math.abs(f.fill - f.slP), tick: f.tick, spec: f.spec, fr: num(f.spec && f.spec.taker_fee_rate, 0.0005), partial: false, beOn: false, best: f.fill, tries: 0 }, extra || {});
 }
 async function moveStop(g, c, t, newSl, orders) {
   const rule = t.d > 0 ? 2 : 1;
@@ -1789,6 +2288,7 @@ async function moveStop(g, c, t, newSl, orders) {
 async function manageLive(g, posRaw, poRaw) {
   const S = ST.S, base = '/futures/' + SETTLE;
   for (const c of Object.keys(ST.atr)) {
+    if ((ST.atr[c].ex || 'gate') !== 'gate') continue;
     const t = ST.atr[c], pos = (Array.isArray(posRaw) ? posRaw : []).find(p => p.contract === c && num(p.size) !== 0);
     if (!pos) {
       delete ST.atr[c]; ST.coolLive[c] = Date.now();
@@ -1889,7 +2389,9 @@ function firstTicker(x) { return Array.isArray(x) ? x[0] : x; }
 async function doPreview(id, rid, setup, Sov, capture) {
   const pid0 = splitId(id);
   if (!pid0) throw new Error('Unknown coin - refresh and try again');
-  if (!ST.S.paper && pid0.ex !== 'gate') throw new Error('Real orders from this app go to Gate only. ' + EXN[pid0.ex] + ' is analysis-only here.');
+  if (!ST.S.paper && TRADE_EX.indexOf(pid0.ex) < 0) throw new Error('Real orders work on Gate, Binance and Bitget. ' + EXN[pid0.ex] + ' is analysis-only here.');
+  if (!ST.S.paper && WEB) throw new Error('Real orders need the Scriptable app.');
+  if (!ST.S.paper && !hasTradeKey(pid0.ex)) throw new Error('Connect your ' + EXN[pid0.ex] + ' API key in Settings to trade it.');
   const c = pid0.c;
   const sig = ST.last && ST.last.results.find(r => r.id === id);
   const isSw = setup === 'sweep';
@@ -1897,6 +2399,7 @@ async function doPreview(id, rid, setup, Sov, capture) {
   if (isSw && !sig.sweep) throw new Error('This sweep is no longer active. Sweeps last only a few minutes - wait for the next one.');
   if (Date.now() - ST.last.at > (isSw ? 150e3 : 5 * 60e3)) throw new Error((isSw ? 'Sweep setups go stale fast' : 'Signal is older than 5 minutes') + ' - refresh first');
   if (ST.S.paper) return paperPreview(id, pid0, sig, isSw, rid);
+  if (pid0.ex !== 'gate') return previewX(pid0.ex, sig, isSw, rid, Sov, capture);
   const g = privateClient(), tp = tradePublic();
   const r = await Promise.all([
     g.get('/futures/' + SETTLE + '/accounts'),
@@ -1973,6 +2476,7 @@ async function doOrder(pid, silent) {
     post(paperMsg());
     return;
   }
+  if (pv.ex && pv.ex !== 'gate') return doOrderX(pv, pid, silent);
   if (ST.orderBusy) throw new Error('Another order is still running');
   ST.orderBusy = true;
   ST.lastFill = null;
@@ -2204,7 +2708,7 @@ async function exConnect(ex, key, secret, pass) {
     Keychain.set(n[0], key); Keychain.set(n[1], secret);
     if (ex === 'bitget') Keychain.set(n[2], pass);
     ST.exBal = ST.exBal || {}; ST.exBal[ex] = { avail: b.avail, equity: b.equity, at: Date.now() };
-    post({ t: 'exkey', ex, ok: true, msg: 'Connected. Futures balance: ' + fmtNum(b.avail, 2) + ' USDT available · equity ' + fmtNum(b.equity, 2) + ' USDT. Read-only: orders from this app still go to Gate only.' });
+    post({ t: 'exkey', ex, ok: true, msg: 'Connected. Futures balance: ' + fmtNum(b.avail, 2) + ' USDT available · equity ' + fmtNum(b.equity, 2) + ' USDT.' + (ex === 'mexc' ? ' MEXC is balance-only in this app.' : ' To trade from this app the key needs futures trading permission (withdrawals off).') });
     post(initMsg());
   } catch (e) { bad(EXN[ex] + ' rejected the key: ' + errMsg(e)); }
 }
@@ -2229,7 +2733,7 @@ function clearKeys() {
 }
 async function handleAction(a) {
   switch (a && a.a) {
-    case 'ready': ST.uiReady = true; post(initMsg()); post(paperMsg()); { const m = scanMsg(); if (m) { post(m); post(streamMsg(ST.last)); } } post({ t: 'next', at: ST.nextScanAt }); ST.nextAcctAt = 0; break;
+    case 'ready': ST.uiReady = true; post(initMsg()); post(paperMsg()); post(pulseMsg()); { const m = scanMsg(); if (m) { post(m); post(streamMsg(ST.last)); } } post({ t: 'next', at: ST.nextScanAt }); ST.nextAcctAt = 0; break;
     case 'scan': if (!ST.scanning) ST.nextScanAt = 0; break;
     case 'detail': post(detailMsg(String(a.c), String(a.tf))); break;
     case 'preview':
@@ -2241,8 +2745,21 @@ async function handleAction(a) {
       catch (e) { post({ t: 'orderDone', pid: String(a.pid), ok: false, opened: false, steps: [{ ok: false, text: errMsg(e) }] }); }
       break;
     case 'close':
-      try { await doClose(String(a.c)); } catch (e) { toast('Close failed: ' + errMsg(e), 'error'); }
+      try { await closeAny(TRADE_EX.indexOf(a.ex) >= 0 ? a.ex : realEx(), String(a.c)); } catch (e) { toast('Close failed: ' + errMsg(e), 'error'); }
       break;
+    case 'realex': {
+      const ex = TRADE_EX.indexOf(a.ex) >= 0 ? a.ex : 'gate';
+      if (ex !== realEx()) {
+        if (ST.autoLive) autoStop('You switched the real trading exchange.');
+        ST.S = cleanSettings(Object.assign({}, ST.S, { realEx: ex }));
+        writeJSON('settings.json', ST.S);
+        ST.previews = {};
+        post({ t: 'account', none: true });
+      }
+      post(initMsg());
+      ST.nextAcctAt = 0;
+      break;
+    }
     case 'account': ST.nextAcctAt = 0; break;
     case 'paper': post(paperMsg()); break;
     case 'paperClose':
@@ -2252,6 +2769,7 @@ async function handleAction(a) {
     case 'autolive':
       try { await autoArm(!!a.on, a.word); } catch (e) { post({ t: 'autolive', on: false, msg: errMsg(e), err: true }); }
       break;
+    case 'pulseResume': if (ST.pulse) ST.pulse.pauseUntil = 0; post(pulseMsg()); toast('Auto trading resumed', 'ok'); break;
     case 'paperCancel': paperCancelOrder(String(a.id)); break;
     case 'settings': {
       const old = ST.S, raw = Object.assign({}, old, a.s || {});
@@ -2275,6 +2793,7 @@ async function handleAction(a) {
       break;
     }
     case 'tmode': {
+      ST.statusAt = 0;
       const toPaper = !!a.paper, was = !!ST.S.paper;
       if (toPaper !== was) {
         const patch = { paper: toPaper };
@@ -2294,7 +2813,9 @@ async function handleAction(a) {
       ST.nextAcctAt = 0;
       break;
     }
+    case 'statusNow': writeStatus(); break;
     case 'auto': {
+      ST.statusAt = 0;
       if (!ST.S.paper) { post(initMsg()); break; }
       const on = !!a.on;
       ST.S = cleanSettings(Object.assign({}, ST.S, { autoOn: on }));
@@ -2358,14 +2879,17 @@ function tick() {
   if (ST.focus && !ST.bookBusy && now >= ST.nextBookAt) pollBook();
   if (!ST.scanning && now >= ST.nextScanAt) runScan();
   if ((ST.paper.pos.length || ST.paper.ord.length) && !ST.paperBusy && now >= ST.nextPaperAt) paperTick();
+  if (now - (ST.statusAt || 0) > 20000) writeStatus();
   if (!ST.acctBusy && now >= ST.nextAcctAt) {
-    if (getKeys()) refreshAccount();
+    const rx = acctTarget();
+    if (rx !== 'gate') refreshAccountX(rx);
+    else if (getKeys()) refreshAccount();
     else ST.nextAcctAt = now + 5000;
   }
 }
 async function bridgeLoop(presented) {
   const closedP = presented.then(() => '__closed__', () => '__closed__');
-  closedP.then(() => { ST.closed = true; });
+  closedP.then(() => { ST.closed = true; writeStatus({ running: false, closedAt: Date.now() }); });
   while (!ST.closed) {
     tick();
     if (!ST.vpOk && !ST.uiBad && Date.now() >= ST.vpNext) await vpGuard();
@@ -2432,7 +2956,180 @@ function buildWidget(data, fam) {
   w.url = 'scriptable:///run/' + encodeURIComponent(Script.name());
   return w;
 }
-async function runWidget() {
+// ---------------------------------------------------------------- widgets: account, auto trading and market at a glance
+// The app writes status.json while it is open; widgets read it and, when they can, fetch the live account themselves.
+function writeStatus(extra) {
+  try {
+    const S = ST.S, pm = paperMsg(), rx = realEx();
+    writeJSON('status.json', Object.assign({
+      at: Date.now(), v: APP_VERSION, mode: S.paper ? 'paper' : 'real', ex: rx, testnet: rx === 'gate' && !!S.testnet,
+      running: S.paper ? !!S.autoOn : !!ST.autoLive, max: S.autoMax,
+      paper: { equity: pm.equity, today: pm.today, upl: pm.upl, pos: pm.pos.slice(0, 8).map(p => ({ b: p.b, ex: p.ex, d: p.d, upl: p.upl })), ord: pm.ord.length },
+      real: ST.lastAcct || null,
+      pulse: ST.pulse && ST.pulse.px ? { px: ST.pulse.px, ch15: ST.pulse.ch15, ch60: ST.pulse.ch60, trend: ST.pulse.trend, pauseUntil: ST.pulse.pauseUntil || 0, pauseWhy: ST.pulse.pauseWhy || '' } : null,
+      msg: S.paper ? ST.autoMsg || '' : ST.autoLiveMsg || ''
+    }, extra || {}));
+    ST.statusAt = Date.now();
+  } catch (e) { console.log('status: ' + errMsg(e)); }
+}
+function noteAcct(ex, a, positions) {
+  ST.lastAcct = { ex, at: Date.now(), total: a.total, avail: a.avail, upnl: a.upnl, pos: (positions || []).slice(0, 8).map(p => ({ b: String(p.c).replace(/_?USDT$/, ''), d: Math.sign(num(p.size)), upl: num(p.upnl) })) };
+}
+async function widgetData(fam) {
+  const S = ST.S, s0 = readJSON('status.json', null) || {};
+  const open = !!(s0.at && Date.now() - s0.at < 90e3);
+  const d = { at: Date.now(), mode: S.paper ? 'paper' : 'real', ex: realEx(), testnet: realEx() === 'gate' && !!S.testnet, open, running: !!(open && s0.running), max: S.autoMax, pulse: s0.pulse || null, pos: [], used: 0 };
+  if (S.paper) {
+    const P = paperLoad();
+    let upl = 0;
+    for (const p of P.pos.slice(0, 6)) {
+      let last = p.entry;
+      try { const b = await ADP[p.ex].candles(p.c, '1m', 2); const l = b.slice().sort((a, z) => a.t - z.t).pop(); if (l && l.c > 0) last = l.c; } catch (e) { /* entry price */ }
+      const u = paperPnl(p, last);
+      upl += u;
+      d.pos.push({ b: p.b, ex: p.ex, d: p.d, upl: u });
+    }
+    d.equity = P.bal + upl; d.upl = upl; d.today = P.hist.filter(h => h.closedAt >= dayStart()).reduce((a, h) => a + h.pnl, 0);
+    d.ord = (P.ord || []).length; d.used = P.pos.length + d.ord;
+  } else {
+    try {
+      if (d.ex === 'gate') {
+        const g = privateClient(), base = '/futures/' + SETTLE;
+        const r = await Promise.all([g.get(base + '/accounts'), g.get(base + '/positions', { holding: 'true' })]);
+        const a = slimAccount(r[0]);
+        d.equity = a.total; d.upl = a.upnl; d.avail = a.avail;
+        d.pos = (Array.isArray(r[1]) ? r[1] : []).filter(p => num(p.size) !== 0).map(p => ({ b: String(p.contract).replace(/_?USDT$/, ''), ex: 'gate', d: Math.sign(num(p.size)), upl: num(p.unrealised_pnl) }));
+      } else {
+        const T = TX[d.ex], r = await Promise.all([T.account(), T.positions()]);
+        d.equity = r[0].total; d.upl = r[0].upnl; d.avail = r[0].avail;
+        d.pos = r[1].map(p => ({ b: String(p.c).replace(/USDT$/, ''), ex: d.ex, d: Math.sign(p.size), upl: p.upnl }));
+      }
+    } catch (e) {
+      const ra = s0.real && s0.real.ex === d.ex ? s0.real : null;
+      if (ra) { d.equity = ra.total; d.upl = ra.upnl; d.pos = ra.pos || []; d.stale = ra.at; }
+      else d.error = /API key/.test(errMsg(e)) ? 'Connect your ' + EXN[d.ex] + ' key in the app' : 'Offline';
+    }
+    d.used = d.pos.length;
+  }
+  if (fam === 'medium' || fam === 'large' || fam === 'extraLarge' || fam === 'accessoryRectangular') {
+    if (!d.pulse || !d.pulse.px || Date.now() - (s0.at || 0) > 10 * 60e3) {
+      try {
+        const b = (await ADP.gate.candles('BTC_USDT', '5m', 16)).slice().sort((a, z) => a.t - z.t), cl = b.map(x => x.c), L = cl[cl.length - 1];
+        d.pulse = Object.assign({}, d.pulse || {}, { px: L, ch15: (L / cl[Math.max(0, cl.length - 4)] - 1) * 100, ch60: (L / cl[Math.max(0, cl.length - 13)] - 1) * 100 });
+      } catch (e) { /* no market line */ }
+    }
+  }
+  return d;
+}
+function wNum(v, dg) { return fmtNum(v, dg == null ? 2 : dg).replace('-', '−'); }
+function wSgn(v) { const r = Math.round(v * 100) / 100; return (r > 0 ? '+' : '') + wNum(r, 2); }
+// Draws the slots-used ring for the round Lock Screen widget.
+function ringImage(used, max, on) {
+  if (typeof DrawContext === 'undefined') return null;
+  const dc = new DrawContext(); dc.size = new Size(120, 120); dc.opaque = false; dc.respectScreenScale = true;
+  const seg = (from, to, color, w) => {
+    const pts = [];
+    for (let a = from; a <= to + 0.001; a += 3) { const r = a * Math.PI / 180; pts.push(new Point(60 + 50 * Math.sin(r), 60 - 50 * Math.cos(r))); }
+    const p = new Path(); p.addLines(pts); dc.addPath(p); dc.setStrokeColor(color); dc.setLineWidth(w); dc.strokePath();
+  };
+  seg(0, 360, new Color('#ffffff', 0.25), 10);
+  if (max > 0 && used > 0) seg(0, 360 * Math.min(1, used / max), new Color('#ffffff', on ? 1 : 0.6), 10);
+  return dc.getImage();
+}
+function buildAcctWidget(d, fam, sig) {
+  const w = new ListWidget();
+  const lamp = new Color(d.mode === 'paper' ? '#6FB0FF' : '#EDB04A'), ink = new Color('#E4EDF1'), mut = new Color('#7C92A0'), upC = new Color('#2FD08A'), dnC = new Color('#FF5C6C');
+  const big = n => { try { return new Font('DINAlternate-Bold', n); } catch (e) { return Font.boldSystemFont(n); } };
+  const modeTxt = d.mode === 'paper' ? 'Paper' : (d.testnet ? 'Testnet' : 'Live') + ' · ' + EXN[d.ex];
+  const runTxt = d.running ? 'Running ' + d.used + '/' + d.max : d.open ? 'Auto off' : 'App closed · auto off';
+  const eqTxt = d.equity != null && isFinite(d.equity) ? wNum(d.equity, Math.abs(d.equity) >= 100000 ? 0 : 2) : '–';
+  const plV = d.mode === 'paper' && d.today ? d.today : d.upl, plLbl = d.mode === 'paper' && d.today ? ' today' : ' open';
+  w.url = 'scriptable:///run/' + encodeURIComponent(Script.name());
+  w.refreshAfterDate = new Date(Date.now() + 5 * 60e3);
+  // ---- Lock Screen
+  if (fam === 'accessoryInline') {
+    w.addText((d.mode === 'paper' ? 'Paper ' : EXN[d.ex] + ' ') + eqTxt + (isFinite(plV) && plV ? ' ' + wSgn(plV) : '') + (d.running ? ' · auto' : ''));
+    return w;
+  }
+  if (fam === 'accessoryCircular') {
+    const img = ringImage(d.used, d.max, d.running);
+    if (img) { w.backgroundImage = img; }
+    w.addSpacer();
+    const s = w.addStack(); s.addSpacer();
+    const t = s.addText(d.used + '/' + d.max); t.font = big(17); s.addSpacer();
+    const s2 = w.addStack(); s2.addSpacer();
+    const t2 = s2.addText(d.running ? 'auto' : 'off'); t2.font = Font.systemFont(10); s2.addSpacer();
+    w.addSpacer();
+    return w;
+  }
+  if (fam === 'accessoryRectangular') {
+    const h = w.addText('Gate Radar · ' + modeTxt); h.font = Font.semiboldSystemFont(12); h.lineLimit = 1;
+    const e = w.addText(d.error || eqTxt + ' USDT'); e.font = big(18); e.lineLimit = 1;
+    const l = w.addText((isFinite(plV) ? wSgn(plV) + plLbl + ' · ' : '') + runTxt); l.font = Font.systemFont(11); l.lineLimit = 1;
+    return w;
+  }
+  // ---- Home Screen
+  w.backgroundColor = new Color('#0A1319');
+  w.setPadding(13, 14, 12, 14);
+  const head = w.addStack(); head.centerAlignContent();
+  const dot = head.addText('● '); dot.font = Font.boldSystemFont(10); dot.textColor = d.running ? lamp : mut;
+  const mt = head.addText(modeTxt); mt.font = Font.semiboldSystemFont(12); mt.textColor = lamp; mt.lineLimit = 1;
+  head.addSpacer();
+  const tm = head.addText(timeStr(d.stale || d.at)); tm.font = Font.systemFont(11); tm.textColor = mut;
+  w.addSpacer(fam === 'small' ? 8 : 6);
+  const body = w.addStack(); body.layoutHorizontally(); body.topAlignContent();
+  const left = body.addStack(); left.layoutVertically();
+  if (d.error) {
+    const e = left.addText(d.error); e.font = Font.semiboldSystemFont(13); e.textColor = mut;
+  } else {
+    const eq = left.addText(eqTxt); eq.font = big(fam === 'small' ? 26 : 30); eq.textColor = ink; eq.minimumScaleFactor = 0.5; eq.lineLimit = 1;
+    const u = left.addText('USDT'); u.font = Font.semiboldSystemFont(10); u.textColor = mut;
+    left.addSpacer(4);
+    if (isFinite(plV)) { const pl = left.addText(wSgn(plV) + plLbl); pl.font = Font.semiboldSystemFont(13); pl.textColor = plV > 0 ? upC : plV < 0 ? dnC : mut; pl.lineLimit = 1; }
+  }
+  left.addSpacer(6);
+  const rs = left.addText(runTxt); rs.font = Font.semiboldSystemFont(11); rs.textColor = d.running ? lamp : mut; rs.lineLimit = 1;
+  if (fam !== 'small') {
+    body.addSpacer(14);
+    const right = body.addStack(); right.layoutVertically();
+    const ph = right.addText(d.pos.length ? 'Open positions' : 'No open positions'); ph.font = Font.semiboldSystemFont(11); ph.textColor = mut;
+    right.addSpacer(3);
+    for (const p of d.pos.slice(0, fam === 'medium' ? 3 : 6)) {
+      const row = right.addStack(); row.centerAlignContent();
+      const ar = row.addText(p.d > 0 ? '▲ ' : '▼ '); ar.font = Font.boldSystemFont(11); ar.textColor = p.d > 0 ? upC : dnC;
+      const nm = row.addText(String(p.b)); nm.font = Font.semiboldSystemFont(12); nm.textColor = ink; nm.lineLimit = 1;
+      row.addSpacer();
+      const v = row.addText(wSgn(p.upl)); v.font = big(13); v.textColor = p.upl > 0 ? upC : p.upl < 0 ? dnC : mut;
+      right.addSpacer(2);
+    }
+    if (d.ord) { const o = right.addText(d.ord + ' limit order' + (d.ord > 1 ? 's' : '') + ' waiting'); o.font = Font.systemFont(11); o.textColor = mut; }
+  }
+  if (fam !== 'small' && d.pulse && d.pulse.px) {
+    w.addSpacer(6);
+    const pr = w.addStack(); pr.centerAlignContent();
+    const P = d.pulse, paused = P.pauseUntil > Date.now();
+    const b1 = pr.addText('BTC ' + wNum(P.px, P.px >= 1000 ? 0 : 2) + '  '); b1.font = Font.semiboldSystemFont(11); b1.textColor = ink;
+    const b2 = pr.addText((P.ch15 >= 0 ? '+' : '−') + Math.abs(P.ch15).toFixed(1) + '% 15m'); b2.font = Font.semiboldSystemFont(11); b2.textColor = P.ch15 > 0 ? upC : P.ch15 < 0 ? dnC : mut;
+    pr.addSpacer();
+    if (paused) { const pz = pr.addText('Paused to ' + timeStr(P.pauseUntil)); pz.font = Font.semiboldSystemFont(11); pz.textColor = dnC; }
+  }
+  if ((fam === 'large' || fam === 'extraLarge') && sig && sig.results && sig.results.length) {
+    w.addSpacer(8);
+    const sh = w.addText('Top signals'); sh.font = Font.semiboldSystemFont(11); sh.textColor = mut;
+    w.addSpacer(3);
+    for (const r of sig.results.slice(0, 5)) {
+      const row = w.addStack(); row.centerAlignContent();
+      const ar = row.addText(r.d > 0 ? '▲ ' : '▼ '); ar.font = Font.boldSystemFont(11); ar.textColor = r.d > 0 ? upC : dnC;
+      const nm = row.addText((r.b || String(r.c).replace(/_?USDT$/, '')) + (r.ex && EXN[r.ex] ? '  ' + EXN[r.ex] : '')); nm.font = Font.semiboldSystemFont(12); nm.textColor = ink; nm.lineLimit = 1;
+      row.addSpacer();
+      const sc = row.addText(String(r.s)); sc.font = big(13); sc.textColor = ink;
+      w.addSpacer(2);
+    }
+  }
+  w.addSpacer();
+  return w;
+}
+async function widgetSignals() {
   let data = readJSON('last_scan.json', null);
   if (!data || Date.now() - data.at > 8 * 60e3) {
     try {
@@ -2443,8 +3140,20 @@ async function runWidget() {
       maybeNotify(res.results);
     } catch (e) { if (!data) data = { at: 0, results: [], error: errMsg(e) }; }
   }
-  const w = buildWidget(data, config.widgetFamily || 'medium');
-  w.refreshAfterDate = new Date(Date.now() + 5 * 60e3);
+  return data;
+}
+async function runWidget() {
+  const fam = config.widgetFamily || 'medium';
+  const param = String((typeof args !== 'undefined' && args && args.widgetParameter) || '').trim().toLowerCase();
+  let w;
+  if (param === 'signals' && !/^accessory/.test(fam)) {
+    w = buildWidget(await widgetSignals(), fam);
+    w.refreshAfterDate = new Date(Date.now() + 5 * 60e3);
+  } else {
+    const d = await widgetData(fam);
+    const sig = fam === 'large' || fam === 'extraLarge' ? await widgetSignals().catch(() => null) : null;
+    w = buildAcctWidget(d, fam, sig);
+  }
   Script.setWidget(w);
   Script.complete();
 }
@@ -2568,7 +3277,27 @@ body.m-real.running .automsg b{color:var(--lamp)}
 .sech h2{margin:0;font:700 20px/1.1 var(--num);letter-spacing:.01em}
 .sech h2 span{color:var(--mut);font-weight:600;margin-left:7px}
 .btn-l{min-height:36px;padding:0 2px;color:var(--acc);font-weight:600;font-size:14.5px}
-.posbox:empty{display:none}
+.posbox:empty,.pulse:empty{display:none}
+/* market pulse: what BTC and the whole market are doing right now */
+.pgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden}
+.pc{padding:12px 14px;border-top:1px solid var(--line);min-width:0}
+.pc:nth-child(-n+2){border-top:0}
+.pc:nth-child(even){border-left:1px solid var(--line)}
+.pc>span{display:block;color:var(--mut);font-size:11.5px}
+.pc>b{display:block;font:600 21px/1.15 var(--num);font-variant-numeric:tabular-nums;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pc>small{display:block;color:var(--mut);font-size:12px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pc .brd{height:5px;border-radius:3px;background:rgba(255,92,108,.45);margin-top:7px;overflow:hidden}
+.pc .brd i{display:block;height:100%;background:var(--up)}
+.pchip{font-size:12.5px;font-weight:600;padding:5px 10px;border-radius:999px;background:var(--card2);color:var(--mut);white-space:nowrap}
+.pchip.on{color:var(--ink)}
+.pchip.hot{background:rgba(255,92,108,.14);color:var(--dn)}
+.pmsg{margin:8px 2px 0;font-size:13px;color:var(--mut);line-height:1.45}
+.pmsg.hot{color:var(--dn)}
+.pmsg button{color:var(--acc);font-weight:600;padding:0;margin-left:6px}
+/* real account tabs (Gate / Binance / Bitget) */
+.xtabs{display:flex;gap:6px;margin:0 0 10px;flex-wrap:wrap}
+.xtabs button{min-height:30px;padding:0 11px;border-radius:9px;background:var(--card2);border:1px solid var(--line);font:600 14px var(--num);color:var(--mut);letter-spacing:.01em}
+.xtabs button[aria-pressed=true]{color:var(--lamp);border-color:rgba(var(--lamp-rgb),.6);background:rgba(var(--lamp-rgb),.1)}
 .posnote{margin:8px 2px 0;color:var(--mut);font-size:13px}
 .posnote button{color:var(--acc);font-weight:600;padding:0}
 /* open positions: where the price sits between stop-loss and take-profit */
@@ -2785,13 +3514,14 @@ const UI_BODY = `
 <div id="modesw" class="modesw" role="group" aria-label="Trading mode"></div>
 <section id="acct" class="hero" aria-live="polite"><p class="msg"><span class="spin"></span>Loading&hellip;</p></section>
 <section id="posbox" class="posbox"></section>
+<section id="pulse" class="pulse" aria-label="Market pulse"></section>
 <div class="sech"><h2>Signals</h2><div class="seg" id="filters"><button data-f="all" class="on">All</button><button data-f="long" aria-label="Long only">&#9650;</button><button data-f="short" aria-label="Short only">&#9660;</button></div></div>
 <div class="bar"><div class="seg wide" id="strats"><button data-m="trend" class="on">Trend</button><button data-m="sweep">Sweep</button></div></div>
 <nav id="exbar" class="exbar" aria-label="Exchanges"></nav>
 <div id="status" class="status">Starting&hellip;</div>
 <div id="exwarn" class="exwarn" hidden></div>
 <main id="list" class="list"></main>
-<p class="foot">Every enabled exchange is scanned at the same time with the same rules; “All” shows each coin once, from the exchange with the best score, and how many exchanges agree. Trend scores rank how well trend, momentum and timing line up on 1m, 5m and 15m. Sweep setups look for stop runs beyond a recent high or low that close back inside, with the stop just past the wick. Orders from this app go to Gate only. All scores are probabilities, not advice. Short-timeframe futures are high risk: practise on testnet, risk small, always keep the stop.</p>
+<p class="foot">Every enabled exchange is scanned at the same time with the same rules; “All” shows each coin once, from the exchange with the best score, and how many exchanges agree. Trend scores rank how well trend, momentum and timing line up on 1m, 5m and 15m. Sweep setups look for stop runs beyond a recent high or low that close back inside, with the stop just past the wick. Real orders work on Gate, Binance and Bitget; MEXC is analysis only. All scores are probabilities, not advice. Short-timeframe futures are high risk: practise on testnet, risk small, always keep the stop.</p>
 <div id="sheet" class="sheet" hidden></div>
 <div id="modal" class="modal" hidden><div class="modal-in" id="modalIn"></div></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
@@ -2805,7 +3535,7 @@ function pageScript() {
     keys: false, hint: '', test: false, acct: null, acctErr: '', pos: [], mode: null, acctLoaded: false,
     detail: null, tf: '5m', chart: null, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
     strat: 'trend', first: true, of: {}, book: {}, meta: {}, flowOn: true,
-    autoLive: false, autoLiveMsg: '', paper: null, exKeys: {}, exMsg: {}, remember: false,
+    autoLive: false, autoLiveMsg: '', pulse: null, paper: null, exKeys: {}, exMsg: {}, remember: false,
     bt: null, btProg: null, btBusy: false, btCfg: { ex: 'gate', days: 7, coins: 10, min: 60 }
   };
   const EXO = ['gate', 'binance', 'mexc', 'bitget'];
@@ -2995,7 +3725,7 @@ function pageScript() {
     switch (m.t) {
       case 'init':
         st.S = m.S || {}; st.L = m.L || {}; st.v = m.v || ''; st.web = !!m.web; st.keys = !!m.hasKeys; st.exKeys = m.exKeys || {}; st.autoLive = !!m.autoLive; st.autoLiveMsg = m.autoLiveMsg || ''; st.autoBase = m.autoBase || 0; doneBusy(); st.remember = !!m.remember;
-      if (st.web) { const f = $('.foot'); if (f) f.innerHTML = f.innerHTML.replace('Orders from this app go to Gate only.', 'Real orders need the Scriptable app.'); } st.hint = m.keyHint || ''; st.test = !!m.testnet;
+      if (st.web) { const f = $('.foot'); if (f) f.innerHTML = f.innerHTML.replace('Real orders work on Gate, Binance and Bitget; MEXC is analysis only.', 'Real orders need the Scriptable app.'); } st.hint = m.keyHint || ''; st.test = !!m.testnet;
         if (st.first) {
           st.first = false; st.strat = st.S.mode === 'sweep' ? 'sweep' : 'trend';
           st.btCfg = { ex: st.S.btEx || 'gate', days: Number(st.S.btDays) || 7, coins: Number(st.S.btCoins) || 10, min: Number(st.S.btMinScore) || 60 };
@@ -3003,7 +3733,7 @@ function pageScript() {
         if (exOn().indexOf(st.xf) < 0) st.xf = 'all';
         if (exOn().indexOf(st.btCfg.ex) < 0) st.btCfg.ex = exOn()[0] || 'gate';
         if (!st.keys) { st.acct = null; st.pos = []; st.acctErr = ''; }
-        renderMode(); renderStrat(); renderExBar(); renderExWarn(); renderAcct(); renderList();
+        renderMode(); renderStrat(); renderExBar(); renderExWarn(); renderAcct(); renderList(); renderPulse();
         if (st.sheet === 'settings') renderSettings(true);
         wsEnsure();
         break;
@@ -3025,6 +3755,7 @@ function pageScript() {
         if (st.sheet === 'detail' && st.detail === m.c) renderOfPanel();
         break;
       case 'account':
+        if (m.ex && m.ex !== realExP()) break;
         st.acctLoaded = true;
         if (m.none) { st.acct = null; st.pos = []; st.acctErr = ''; }
         else { st.acct = m.acct || null; st.mode = m.mode || null; st.pos = m.positions || []; st.acctErr = m.error || ''; if (m.eq) st.eq = m.eq; st.restN = m.restN || 0; }
@@ -3047,6 +3778,7 @@ function pageScript() {
       case 'paper': st.paper = m; renderAcct(); if (st.sheet === 'paper') renderPaper(); break;
       case 'autolive': st.autoLive = !!m.on; st.autoLiveMsg = m.msg || ''; if (m.base != null) st.autoBase = m.base; doneBusy(); renderAcct(); const ae = $('#al_msg'); if (ae) ae.textContent = st.autoLiveMsg; if (m.err) toast(m.msg, 'error'); if (st.sheet === 'settings') renderSettings(); break;
       case 'exkey': st.exMsg[m.ex] = m; renderExMsg(m.ex); break;
+      case 'pulse': st.pulse = m; renderPulse(); break;
       case 'toast': toast(m.text, m.level); break;
       case 'alert': toast((m.title || '') + (m.body ? '\n' + m.body : ''), 'alert'); beep(); break;
     }
@@ -3103,16 +3835,20 @@ function pageScript() {
   const cls = v => (r2(v) > 0 ? 'up' : r2(v) < 0 ? 'dn' : '');
   const dayStart = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
   const running = () => (st.S.paper ? !!st.S.autoOn : !!st.autoLive);
+  const TEX = ['gate', 'binance', 'bitget'];
+  const realExP = () => (TEX.indexOf(st.S.realEx) >= 0 ? st.S.realEx : 'gate');
+  const keyFor = x => (x === 'gate' ? !!st.keys : !!(st.exKeys && st.exKeys[x]));
+  const realKey = () => keyFor(realExP());
   const LOCK = '<svg class="lk" viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="5.2" width="8" height="5.8" rx="1.3" fill="currentColor"/><path d="M4 5.4V3.9a2 2 0 0 1 4 0v1.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
   function renderModeSw() {
     const pp = !!st.S.paper;
-    const realSub = st.web ? 'Scriptable app only' : st.test ? 'Gate testnet' : 'Gate, real money';
+    const rx = realExP(), realSub = st.web ? 'Scriptable app only' : rx === 'gate' && st.test ? 'Gate testnet' : XN[rx] + ', real money';
     $('#modesw').innerHTML = '<button data-act="setmode" data-pm="paper" aria-pressed="' + pp + '"><b>Paper</b><small>Virtual USDT</small></button>' +
       '<button data-act="setmode" data-pm="real" aria-pressed="' + !pp + '"><b>Real' + (st.web ? LOCK : '') + '</b><small>' + esc(realSub) + '</small></button>';
   }
   function renderMode() {
     const pp = !!st.S.paper, run = running(), b = $('#mode');
-    b.textContent = (pp ? 'Paper' : st.web ? 'Signals' : st.test ? 'Testnet' : 'Live') + (run ? ' · auto' : '');
+    b.textContent = (pp ? 'Paper' : st.web ? 'Signals' : realExP() === 'gate' && st.test ? 'Testnet' : 'Live') + (run ? ' · auto' : '');
     b.className = 'lampb';
     document.body.classList.toggle('m-real', !pp);
     document.body.classList.toggle('running', run);
@@ -3159,8 +3895,8 @@ function pageScript() {
   }
   function dial() {
     const pp = !!st.S.paper, on = running();
-    const lock = !pp && st.web ? 'Locked' : !pp && !st.keys ? 'Connect' : '';
-    const top = lock || (on ? 'Stop' : 'Start'), sub = !pp && st.web ? 'Scriptable app' : !pp && !st.keys ? 'Gate key first' : on ? slotsTxt() : 'auto trading';
+    const lock = !pp && st.web ? 'Locked' : !pp && !realKey() ? 'Connect' : '';
+    const top = lock || (on ? 'Stop' : 'Start'), sub = !pp && st.web ? 'Scriptable app' : !pp && !realKey() ? XN[realExP()] + ' key first' : on ? slotsTxt() : 'auto trading';
     return '<button class="dial' + (on ? ' on' : '') + (lock ? ' locked' : '') + '" data-act="autotoggle" aria-pressed="' + on + '" aria-label="' + (on ? 'Stop auto trading' : 'Start auto trading') + '">' +
       '<svg viewBox="0 0 120 120" aria-hidden="true">' + DIAL_BASE + '<circle class="face" cx="60" cy="60" r="34"/>' + blipsOf() + '</svg>' +
       '<span class="cap">' + (st.autoBusy ? '<span class="spin"></span>' : '<b>' + top + '</b>') + '<small>' + esc(st.autoBusy ? 'one moment' : sub) + '</small></span></button>';
@@ -3188,7 +3924,7 @@ function pageScript() {
   const fmtR = v => fmt(v, Math.abs(v) >= 10000 ? 0 : 2);
   const rd = (k, v, c) => '<div><dt>' + k + '</dt><dd class="' + (c || '') + '">' + v + '</dd></div>';
   function cfgChips() {
-    const S = st.S, ex = !S.paper ? 'Gate' : S.autoEx === 'all' ? 'All exchanges' : XN[S.autoEx] || 'Gate';
+    const S = st.S, ex = !S.paper ? XN[realExP()] : S.autoEx === 'all' ? 'All exchanges' : XN[S.autoEx] || 'Gate';
     const c = (k, v) => '<button data-act="autocfg">' + (k ? '<span>' + k + '</span>' : '') + esc(v) + '</button>';
     return '<div class="cfg" aria-label="Auto trading settings">' + c('', ex) + c('', S.autoTf) + c('', S.autoLev + 'x') + c('Margin', S.autoMargin) + c('Max', S.autoMax) + '</div>';
   }
@@ -3198,9 +3934,10 @@ function pageScript() {
       if (!st.S.autoOn) return 'Auto trading is off. Tap <b>Start</b> and the app opens paper trades on the best setups after each scan.';
       return '<b>Running.</b> ' + esc(a.msg || 'Looking for setups on the next scan.');
     }
-    if (st.autoLive) return '<b>Running with ' + (st.test ? 'testnet' : 'real') + ' money.</b> ' + esc(st.autoLiveMsg || '');
+    if (st.autoLive) return '<b>Running with ' + (realExP() === 'gate' && st.test ? 'testnet' : 'real') + ' money.</b> ' + esc(st.autoLiveMsg || '');
     const last = st.autoLiveMsg && st.autoLiveMsg !== 'Off' ? ' Last stop: ' + esc(st.autoLiveMsg) : '';
-    return 'Auto trading is off. <b>Start</b> lets the app open ' + (st.test ? 'testnet' : 'real') + ' trades on Gate for this session; it stops when you close the app.' + last;
+    const rx = realExP(), tn = rx === 'gate' && st.test;
+    return 'Auto trading is off. <b>Start</b> lets the app open ' + (tn ? 'testnet' : 'real') + ' trades on ' + XN[rx] + ' for this session; it stops when you close the app.' + last;
   }
   function renderHero() {
     const el = $('#acct');
@@ -3219,18 +3956,19 @@ function pageScript() {
       el.innerHTML = '<div class="hero-top"><div class="eq"><div class="lbl">Signals only</div><p class="msg">Real orders and real auto trading run in the Scriptable app on your iPhone. Here, open a coin for its entry, stop-loss and take-profit, then place the order in your exchange app.</p></div>' + dial() + '</div>';
       return;
     }
-    const head = st.test ? 'Gate testnet equity' : 'Gate futures equity';
-    if (!st.keys) { el.innerHTML = '<div class="hero-top"><div class="eq"><div class="lbl">' + head + '</div><p class="msg">Connect your Gate API key to see your balance and trade.</p><button class="btn-s" data-act="settings">Connect Gate</button></div>' + dial() + '</div>'; return; }
-    if (st.acctErr) { el.innerHTML = '<div class="hero-top"><div class="eq"><div class="lbl">' + head + '</div><p class="msg dn">' + esc(st.acctErr) + '</p><button class="btn-s" data-act="settings">Fix in Settings</button></div>' + dial() + '</div>'; return; }
-    if (!st.acct) { el.innerHTML = '<div class="hero-top"><div class="eq"><div class="lbl">' + head + '</div><p class="msg"><span class="spin"></span>Loading account…</p></div>' + dial() + '</div>'; return; }
+    const rx = realExP(), head = rx === 'gate' && st.test ? 'Gate testnet equity' : XN[rx] + ' futures equity';
+    const conn = TEX.filter(keyFor), tabs = conn.length > 1 || (conn.length && conn.indexOf(rx) < 0) ? '<div class="xtabs" role="group" aria-label="Real trading exchange">' + TEX.filter(x => keyFor(x) || x === rx).map(x => '<button data-act="realex" data-ex="' + x + '" aria-pressed="' + (x === rx) + '">' + XN[x] + '</button>').join('') + '</div>' : '';
+    if (!realKey()) { el.innerHTML = tabs + '<div class="hero-top"><div class="eq"><div class="lbl">' + head + '</div><p class="msg">Connect your ' + XN[rx] + ' API key to see your balance and trade.</p><button class="btn-s" data-act="settings">Connect ' + XN[rx] + '</button></div>' + dial() + '</div>'; return; }
+    if (st.acctErr) { el.innerHTML = tabs + '<div class="hero-top"><div class="eq"><div class="lbl">' + head + '</div><p class="msg dn">' + esc(st.acctErr) + '</p><button class="btn-s" data-act="settings">Fix in Settings</button></div>' + dial() + '</div>'; return; }
+    if (!st.acct) { el.innerHTML = tabs + '<div class="hero-top"><div class="eq"><div class="lbl">' + head + '</div><p class="msg"><span class="spin"></span>Loading account…</p></div>' + dial() + '</div>'; return; }
     const a = st.acct, eq = st.eq || [], today = eq.filter(p => p[0] >= dayStart());
     const delta = today.length > 1 ? a.total - today[0][1] : null;
     const stopAt = st.autoLive && st.autoBase > 0 ? st.autoBase * (1 - st.S.autoStopPct / 100) : null;
-    el.innerHTML = '<div class="hero-top"><div class="eq"><div class="lbl">' + head + '</div>' + bigNum(a.total) +
+    el.innerHTML = tabs + '<div class="hero-top"><div class="eq"><div class="lbl">' + head + '</div>' + bigNum(a.total) +
       '<div class="delta ' + (delta != null ? cls(delta) : '') + '">' + (delta != null ? '<b>' + sgnU(delta) + '</b><span>since ' + hm(today[0][0]) + '</span>' : '<span>Available ' + fmt(a.avail, 2) + '</span>') + '</div></div>' + dial() + '</div>' +
       spark(eq.concat([[Date.now(), a.total]]), null, 'The line builds while the app is open') +
       '<dl class="reads">' + rd('Available', fmtR(a.avail)) + rd('Unrealised', sgnU(a.upnl), cls(a.upnl)) + rd('Open', (st.pos.length + (st.restN || 0)) + ' of ' + st.S.autoMax) + rd(stopAt ? 'Stops at' : 'Loss limit', stopAt ? fmtR(stopAt) : st.S.autoStopPct + '%') + '</dl>' +
-      (st.mode && st.mode.dual ? '<p class="warn" style="margin-top:10px">Position mode is “' + esc(st.mode.pm) + '”. Switch to One-way in Gate futures settings to trade from this app.</p>' : '') +
+      (st.mode && st.mode.dual ? '<p class="warn" style="margin-top:10px">Position mode is “' + esc(st.mode.pm) + '”. Switch to One-way in ' + XN[rx] + ' futures settings to trade from this app.</p>' : '') +
       cfgChips() + '<p class="automsg">' + autoText() + '</p>';
   }
   function rangeBar(sl, en, now, tp) {
@@ -3271,15 +4009,15 @@ function pageScript() {
       return;
     }
     let h = '';
-    if (!st.web && st.keys && st.acct && st.pos.length) {
+    if (!st.web && realKey() && st.acct && st.pos.length) {
       let rows = '';
       for (const p of st.pos) {
         const L = p.size > 0, roe = p.margin ? p.upnl / p.margin * 100 : 0, pid = p.id || 'gate:' + p.c;
-        rows += '<div class="pos prow">' + posHead(L, sym(p.c), '', Math.abs(p.size) + ' cont · ' + p.lev + 'x', pnlBox(p.upnl, pct(roe, 1))) +
+        rows += '<div class="pos prow">' + posHead(L, sym(p.c), realExP() === 'gate' ? '' : XN[realExP()], (p.sizeS || Math.abs(p.size)) + ' ' + (p.unit || 'cont') + ' · ' + p.lev + 'x', pnlBox(p.upnl, pct(roe, 1))) +
           (p.sl.length && p.tp.length ? rangeBar(p.sl[0], p.entry, p.mark, p.tp[0]) : '') +
           '<div class="pl"' + (p.sl.length && p.tp.length ? '' : ' style="margin-top:12px"') + '><span>SL <b' + (p.sl.length ? '' : ' class="dn"') + '>' + (p.sl.length ? esc(p.sl.join('/')) : 'none') + '</b></span><span>Entry <b>' + esc(p.entry) + '</b></span><span>Mark <b>' + esc(p.mark) + '</b></span><span>TP <b>' + (p.tp.length ? esc(p.tp.join('/')) : '–') + '</b></span></div>' +
           '<div class="of" data-of="' + esc(pid) + '">' + ofLine(pid) + '</div>' +
-          '<div class="pf"><span class="s">' + (p.sl.length ? 'Stop-loss is set on Gate' : '<span class="dn">No stop-loss on Gate</span>') + '</span><button class="btn-s" data-act="askclose" data-c="' + esc(p.c) + '">Close</button></div></div>';
+          '<div class="pf"><span class="s">' + (p.slKnown === false ? 'Stop-loss could not be checked' : p.sl.length ? 'Stop-loss is set on ' + XN[realExP()] : '<span class="dn">No stop-loss on ' + XN[realExP()] + '</span>') + '</span><button class="btn-s" data-act="askclose" data-c="' + esc(p.c) + '" data-ex="' + realExP() + '">Close</button></div></div>';
       }
       h = '<div class="sech"><h2>Open positions<span>' + st.pos.length + '</span></h2></div><div class="plist">' + rows + '</div>';
     }
@@ -3287,8 +4025,24 @@ function pageScript() {
     if (pp) h += '<p class="posnote">' + pp + ' paper position' + (pp > 1 ? 's are' : ' is') + ' still running. <button data-act="paper">View</button></p>';
     el.innerHTML = h;
   }
+  function renderPulse() {
+    const el = $('#pulse'), P = st.pulse;
+    if (!P || !(P.px > 0)) { el.innerHTML = ''; return; }
+    const paused = P.pauseUntil > Date.now(), arrow = P.trend === 'up' ? '▲' : P.trend === 'down' ? '▼' : '•';
+    const upShare = P.n ? Math.round((P.up15 || 0) / P.n * 100) : 0;
+    const fp = v => (v == null || !isFinite(v) ? '–' : (v * 100).toFixed(3) + '%');
+    el.innerHTML = '<div class="sech"><h2>Market pulse</h2><span class="pchip' + (paused ? ' hot' : st.S.pulseOn ? ' on' : '') + '">' + (paused ? 'Paused' : st.S.pulseOn ? 'Auto-pause on' : 'Auto-pause off') + '</span></div>' +
+      '<div class="pgrid">' +
+      '<div class="pc"><span>BTC ' + arrow + '</span><b>' + fmt(P.px, P.px >= 1000 ? 0 : 2) + '</b><small><b class="' + cls(P.ch15) + '">' + pct(P.ch15, 1) + '</b> 15m · <b class="' + cls(P.ch60) + '">' + pct(P.ch60, 1) + '</b> 1h</small></div>' +
+      '<div class="pc"><span>Coins trending up (15m)</span><b>' + upShare + '%</b><div class="brd" aria-hidden="true"><i style="width:' + (P.n ? Math.round(((P.up15 || 0) / Math.max(1, (P.up15 || 0) + (P.dn15 || 0))) * 100) : 50) + '%"></i></div><small>' + (P.up15 || 0) + ' up · ' + (P.dn15 || 0) + ' down of ' + (P.n || 0) + '</small></div>' +
+      '<div class="pc"><span>Funding, average</span><b>' + fp(P.fundAvg) + '</b><small>BTC ' + fp(P.fundBtc) + ' per 8h</small></div>' +
+      '<div class="pc"><span>BTC open interest</span><b class="' + (P.oi1h != null ? cls(P.oi1h) : '') + '">' + (P.oi1h != null && isFinite(P.oi1h) ? pct(P.oi1h, 1) : '–') + '</b><small>change over 1h</small></div>' +
+      '</div>' +
+      (paused ? '<p class="pmsg hot">Auto trading paused until ' + hm(P.pauseUntil) + ': ' + esc(P.pauseWhy || '') + '. Open trades keep their stop-loss.<button data-act="pulseresume">Resume now</button></p>'
+        : st.S.pulseOn ? '<p class="pmsg">Auto trading pauses for ' + esc(st.S.pulseMin) + ' min if BTC moves ' + esc(st.S.pulseMove) + '% within 15 min.' + (st.S.btcFilter === 'trend' ? ' Trades follow the BTC trend.' : '') + '</p>' : '');
+  }
   function armModal() {
-    openModal('<h3>Start real auto trading?</h3><p class="fine">The app will open ' + (st.test ? 'testnet' : 'REAL') + ' positions on Gate by itself after each scan: up to ' + esc(st.S.autoMax) + ' at once, ' + esc(st.S.autoMargin) + ' USDT margin each at ' + esc(st.S.autoLev) + 'x, using the ' + esc(st.S.autoTf) + ' timeframe. Each trade has a stop-loss' + (st.S.autoRest ? ' (set after the limit fills, so keep the app open while orders wait)' : '') + ', but stops can slip and you can lose money, up to the daily loss limit of ' + esc(st.S.autoStopPct) + '% of equity. It stops when you close the app. Not financial advice. Try it on Testnet first.</p><input id="al_word" placeholder="Type AUTO to confirm" autocomplete="off" autocapitalize="characters"><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="autoliveconfirm">Start</button></div>', 'msg');
+    openModal('<h3>Start real auto trading?</h3><p class="fine">The app will open ' + (realExP() === 'gate' && st.test ? 'testnet' : 'REAL') + ' positions on ' + XN[realExP()] + ' by itself after each scan: up to ' + esc(st.S.autoMax) + ' at once, ' + esc(st.S.autoMargin) + ' USDT margin each at ' + esc(st.S.autoLev) + 'x, using the ' + esc(st.S.autoTf) + ' timeframe. Each trade has a stop-loss' + (st.S.autoRest ? ' (set after the limit fills, so keep the app open while orders wait)' : '') + ', but stops can slip and you can lose money, up to the daily loss limit of ' + esc(st.S.autoStopPct) + '% of equity. It stops when you close the app. Not financial advice. Try it on Testnet first.</p><input id="al_word" placeholder="Type AUTO to confirm" autocomplete="off" autocapitalize="characters"><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="autoliveconfirm">Start</button></div>', 'msg');
   }
   function openSettings(sec) {
     st.keyMsg = null; closeSheet(); openSheet('settings'); renderSettings(false); $('#sheet').scrollTop = 0;
@@ -3453,9 +4207,19 @@ function pageScript() {
         '<button class="link" data-act="web">Open ' + esc(nm(r)) + ' in Gate ↗</button>';
     }
     const twin = st.res.find(x => x.nb === r.nb && x.ex === 'gate' && exOn().indexOf('gate') >= 0);
+    if (r.ex === 'binance' || r.ex === 'bitget') {
+      if (keyFor(r.ex)) {
+        return '<button class="go ' + cls + '" data-act="prep">Prepare ' + (v.sw ? 'sweep ' : '') + esc(v.dir) + ' order on ' + esc(XN[r.ex]) + '</button>' +
+          '<button class="link" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
+          '<p class="fine">Real order on ' + esc(XN[r.ex]) + ' with stop-loss and take-profit. Your ' + esc(XN[r.ex]) + ' futures account must be in One-way mode.</p>';
+      }
+      return '<button class="go ghost" data-act="settings">Add ' + esc(XN[r.ex]) + ' API key to trade</button>' +
+        '<button class="link" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
+        (twin ? '<button class="link" data-xd="' + esc(twin.id) + '">Trade it on Gate (uses Gate’s own signal) →</button>' : '');
+    }
     return '<button class="go ghost" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
       (twin ? '<button class="link" data-xd="' + esc(twin.id) + '">Trade it on Gate (uses Gate’s own signal) →</button>' : '') +
-      '<p class="fine">' + esc(XN[r.ex]) + ' is analysis-only here: orders from this app go to Gate.' + (twin ? '' : ' This coin is not in the Gate scan.') + '</p>';
+      '<p class="fine">' + esc(XN[r.ex]) + ' is analysis-only here: real orders work on Gate, Binance and Bitget.' + (twin ? '' : ' This coin is not in the Gate scan.') + '</p>';
   }
   function renderDetail(keepChart) {
     const r = st.res.find(x => x.id === st.detail);
@@ -3580,16 +4344,16 @@ function pageScript() {
     const notes = P.notes && P.notes.length ? '<ul class="notes">' + P.notes.map(e => '<li>' + esc(e) + '</li>').join('') + '</ul>' : '';
     openModal('<h3><span class="dir ' + cls + '">' + esc(p.dir) + '</span>' + (sw ? '<span class="tag">SWEEP</span>' : '') + esc(sym(p.c)) + '<span class="xb">' + esc(XN[p.ex] || 'Gate') + '</span><span class="badge ' + (p.paper || p.testnet ? 'test' : 'live') + '">' + (p.paper ? 'PAPER - virtual' : p.testnet ? 'TESTNET' : 'LIVE - real money') + '</span></h3>' +
       '<dl class="kv">' +
-      '<dt>Size</dt><dd>' + (P.paper ? esc(P.qtyS) + ' ' + esc(P.base) : esc(P.sizeS) + ' contracts <small>(' + esc(P.qtyS) + ' ' + esc(P.base) + ')</small>') + '</dd>' +
+      '<dt>Size</dt><dd>' + (P.paper || P.unitBase ? esc(P.paper ? P.qtyS : P.sizeS) + ' ' + esc(P.base) : esc(P.sizeS) + ' contracts <small>(' + esc(P.qtyS) + ' ' + esc(P.base) + ')</small>') + '</dd>' +
       '<dt>Entry</dt><dd>≈ ' + esc(P.priceS) + (P.paper ? ' <small>market + slippage</small>' : ' <small>limit IOC ' + esc(P.limitS) + '</small>') + '</dd>' +
       '<dt>Stop-loss</dt><dd class="dn">' + esc(P.slS) + ' <small>' + pct((L ? -1 : 1) * P.slPct * 100) + '</small></dd>' +
       '<dt>Take-profit</dt><dd class="up">' + esc(P.tpS) + ' <small>' + pct((L ? 1 : -1) * P.tpPct * 100) + '</small></dd>' +
-      '<dt>Leverage</dt><dd>' + esc(P.lev) + 'x isolated · margin ' + fmt(P.margin, 2) + ' USDT</dd>' +
+      '<dt>Leverage</dt><dd>' + esc(P.lev) + 'x ' + esc(P.mm || 'isolated') + ' · margin ' + fmt(P.margin, 2) + ' USDT</dd>' +
       '<dt>If stopped</dt><dd class="dn">≈ −' + fmt(P.maxLoss, 2) + ' USDT</dd>' +
       '<dt>If target hit</dt><dd class="up">≈ +' + fmt(P.target, 2) + ' USDT</dd>' +
       '<dt>' + (P.paper ? 'Paper free' : 'Available') + '</dt><dd>' + fmt(P.avail, 2) + ' USDT · risk ' + esc(P.riskPct) + '%</dd>' +
       '</dl>' + notes + errs +
-      '<p class="fine">' + (sw ? 'The stop stays just beyond the sweep wick; the target is the same reward multiple of your real risk from the fill.' : 'Stop-loss and take-profit are recalculated from your real fill price.') + (P.paper ? ' Paper trade: SL and TP are watched by this app while it is open (1m candles; if one candle touches both, the stop counts). Fees and slippage are estimates.' : ' Both are placed as Gate position TP/SL right after the entry fills. Fees and slippage are estimates.') + '</p>' +
+      '<p class="fine">' + (sw ? 'The stop stays just beyond the sweep wick; the target is the same reward multiple of your real risk from the fill.' : 'Stop-loss and take-profit are recalculated from your real fill price.') + (P.paper ? ' Paper trade: SL and TP are watched by this app while it is open (1m candles; if one candle touches both, the stop counts). Fees and slippage are estimates.' : (p.ex && p.ex !== 'gate' ? ' Both are placed on ' + esc(XN[p.ex]) + ' as close-position stop orders (mark price) right after the entry fills.' : ' Both are placed as Gate position TP/SL right after the entry fills.') + ' Fees and slippage are estimates.') + '</p>' +
       '<div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go ' + cls + '" data-act="confirm" disabled' + (P.errors && P.errors.length ? '' : ' data-arm="1"') + '>Confirm ' + (p.paper ? 'paper ' : '') + esc(p.dir) + '</button></div>', 'confirm');
     setTimeout(() => { const b = document.querySelector('[data-arm]'); if (b && st.pv === p) b.disabled = false; }, 1200);
   }
@@ -3598,7 +4362,8 @@ function pageScript() {
     let h = '<h3>' + (done ? (done.ok ? (done.paper ? 'Paper position opened' : 'Order placed') : done.unknown ? 'Entry status unknown - check it' : done.opened ? 'Position opened - check it' : 'Order not placed') : '<span class="spin"></span>Placing order…') + '</h3><ul class="steps">';
     for (const s of o.steps || []) h += '<li><span class="' + (s.ok ? 'ok' : 'no') + '">' + (s.ok ? '✓' : '✕') + '</span><span>' + esc(s.text) + '</span></li>';
     h += '</ul>';
-    if (done && done.needClose) h += '<div class="errs" style="padding-left:12px">' + (done.unknown ? 'Gate did not confirm the entry. If a position opened, it has no stop-loss. Close it now or check the Gate app.' : 'The stop-loss is missing. Close the position now, or add a stop in the Gate app.') + '</div><button class="go short" data-act="closenow" data-c="' + esc(done.c) + '">Close ' + esc(sym(done.c)) + ' at market</button>';
+    if (done && done.needClose) h += '<div class="errs" style="padding-left:12px">' + (done.unknown ? XN[done.ex || 'gate'] + ' did not confirm the entry. If a position opened, it has no stop-loss. Close it now or check the ' + XN[done.ex || 'gate'] + ' app.' : 'The stop-loss is missing. Close the position now, or add a stop in the ' + XN[done.ex || 'gate'] + ' app.') + '</div><button class="go short" data-act="closenow" data-c="' + esc(done.c) + '" data-ex="' + esc(done.ex || 'gate') + '">Close ' + esc(sym(done.c)) + ' at market</button>';
+    if (done && done.opened && !done.paper && done.ex && done.ex !== realExP()) h += '<p class="fine">This position is on ' + XN[done.ex] + '. Your dashboard shows ' + XN[realExP()] + ', so switch to ' + XN[done.ex] + ' to see and manage it.' + (st.autoLive ? ' Switching stops real auto trading.' : '') + '</p><button class="go ghost" data-act="realex" data-ex="' + esc(done.ex) + '">Show my ' + XN[done.ex] + ' account</button>';
     if (done) h += '<button class="go ghost" data-act="mclose">Done</button>';
     openModal(h, 'order');
   }
@@ -3608,10 +4373,10 @@ function pageScript() {
       const s = exStat(x), on = !!st.S[XK[x]];
       const stat = !on ? 'Off' : !s ? (st.scanning ? 'Scanning…' : 'Waiting for the next scan') : s.err ? '<span class="dn">' + esc(s.err) + '</span>'
         : '<span class="up">●</span> ' + Number(s.coins) + ' coins · ' + (Number(s.ms || 0) / 1000).toFixed(1) + ' s';
-      return '<label class="xrow"><div><b>' + XN[x] + '</b><small>' + (x === 'gate' ? 'analysis + trading' : st.web && x === 'mexc' ? 'MEXC blocks web browsers (CORS); works in the Scriptable version' : 'analysis') + '</small><div class="s">' + stat + '</div></div>' +
+      return '<label class="xrow"><div><b>' + XN[x] + '</b><small>' + (!st.web && TEX.indexOf(x) >= 0 ? 'analysis + trading' : st.web && x === 'mexc' ? 'MEXC blocks web browsers (CORS); works in the Scriptable version' : 'analysis') + '</small><div class="s">' + stat + '</div></div>' +
         '<span class="sw"><input type="checkbox" data-ext="' + x + '"' + (on ? ' checked' : '') + ' aria-label="Scan ' + XN[x] + '"><i></i></span></label>';
     };
-    openModal('<h3>Exchanges</h3><p class="fine" style="margin-top:0">Every exchange you turn on is scanned at the same time with the same strategy and settings. ' + (st.web ? 'This version is analysis only.' : 'Orders from this app always go to Gate.') + '</p>' +
+    openModal('<h3>Exchanges</h3><p class="fine" style="margin-top:0">Every exchange you turn on is scanned at the same time with the same strategy and settings. ' + (st.web ? 'This version is analysis only.' : 'Real orders work on Gate, Binance and Bitget; MEXC is analysis only.') + '</p>' +
       EXO.map(row).join('') + '<div id="exerr"></div><p class="fine">More exchanges mean a longer first scan and more mobile data.</p>' +
       '<div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="exsave" style="background:var(--acc)">Save &amp; scan</button></div>', 'ex');
   }
@@ -3693,7 +4458,11 @@ function pageScript() {
       ['trailAt', 'Start at (R profit)', '1 = when profit equals the risk'], ['trailDist', 'Trail distance (R)', 'How far behind the best price the stop follows'],
       ['partialPct', 'Partial take-profit (%)', 'Close this share at the first target, then stop goes to break-even. 0 = off'],
       ['partialAt', 'First target (R)', '1 = when profit equals the risk']]],
-    ['Mode', [['paper', 'Paper trading', 'Practice with virtual USDT on every exchange. While on, nothing real is ever sent.', 'bool'], ['paperStart', 'Paper starting balance (USDT)', 'Used by Reset in the Paper sheet']]],
+    ['Market pulse', [['pulseOn', 'Pause on a BTC shock', 'When BTC moves this much in 15 minutes, auto trading opens nothing new for a while. Open trades keep their stop-loss.', 'bool'],
+      ['pulseMove', 'BTC move that pauses (%)', 'Up or down, within 15 minutes'], ['pulseMin', 'Pause for (min)', ''],
+      ['btcFilter', 'Follow the BTC trend', 'Trend: auto takes no longs while BTC trends down and no shorts while it trends up', 'sel:off=Off,trend=Trade with the BTC trend'],
+      ['fundMax', 'Skip crowded funding (%)', 'Skip longs when funding is at or above this, and shorts at or below minus this (per 8h). 0 = off']]],
+    ['Mode', [['realEx', 'Real trading exchange', 'The account Real mode shows, and where real auto trading trades', 'sel:gate=Gate,binance=Binance,bitget=Bitget'], ['paper', 'Paper trading', 'Practice with virtual USDT on every exchange. While on, nothing real is ever sent.', 'bool'], ['paperStart', 'Paper starting balance (USDT)', 'Used by Reset in the Paper sheet']]],
     ['Exchanges to scan', [['exGate', 'Gate', 'Analysis + trading with your Gate key', 'bool'], ['exBinance', 'Binance', 'Analysis only', 'bool'],
       ['exMexc', 'MEXC', 'Analysis only', 'bool'], ['exBitget', 'Bitget', 'Analysis only', 'bool']]],
     ['Scanner', [['topN', 'Coins to scan', 'Per exchange: most liquid USDT perpetuals by 24h volume'], ['minVolM', 'Min 24h volume (million USDT)', ''],
@@ -3701,7 +4470,7 @@ function pageScript() {
       ['minScore', 'Show setups from score', '45 = watch, 60 = good, 75 = strong'],
       ['flow', 'Live order flow', 'Streams live trades for the top coins and the coin you open (uses more data)', 'bool']]],
     ['Alerts', [['notify', 'Notifications', 'Strong new setups while the app or widget runs', 'bool'], ['alertScore', 'Alert from score', '']]],
-    ['Trading &amp; paper sizing', [['leverage', 'Leverage (isolated)', 'The app blocks trades where liquidation is closer than the stop'],
+    ['Trading &amp; paper sizing', [['leverage', 'Leverage', 'Gate trades use isolated margin; Binance keeps your margin mode and Bitget uses cross. The app blocks trades where liquidation is closer than the stop'],
       ['riskPct', 'Risk per trade (% of available)', 'What you lose if the stop is hit'], ['maxMarginPct', 'Max margin per trade (%)', ''],
       ['tpR', 'Take-profit (x risk)', '2 = target is twice the stop distance'], ['slAtr', 'Stop distance (x 5m ATR)', 'Trend setups. The recent swing can widen it'],
       ['maxSlipPct', 'Max entry slippage (%)', 'Entry is a limit IOC order at most this far from the price'],
@@ -3767,7 +4536,7 @@ function pageScript() {
   // ---- exchange API keys
   function exKeysHTML() {
     let h = '<h4>Exchange API keys</h4><div class="keybox"><p class="help">Connect an exchange to check that your key works and see its futures balance. ' +
-      (st.web ? 'In this Safari version keys are kept in memory only (gone when you close the page) unless you tick the box below. Orders are never sent from here.' : 'Keys are stored in the iPhone Keychain. Real orders from this app still go to Gate only; the other exchanges are balance-only.') +
+      (st.web ? 'In this Safari version keys are kept in memory only (gone when you close the page) unless you tick the box below. Orders are never sent from here.' : 'Keys are stored in the iPhone Keychain. Gate, Binance and Bitget keys can trade (give them futures trading permission); MEXC is balance-only. Bitget: Classic accounts (Unified accounts use a newer API this app does not support yet).') +
       ' Create keys with <b>read (or trade) permission only, withdrawals OFF</b>, and an IP whitelist if the exchange offers one.</p>';
     for (const x of EXO) {
       if (x === 'gate' && !st.web) continue;
@@ -3785,8 +4554,8 @@ function pageScript() {
   }
   function autoLiveHTML() {
     if (st.web) return '';
-    let h = '<h4>Real auto trading (Gate)</h4><div class="keybox">';
-    if (st.S.paper) return h + '<p class="help">To trade real money automatically: turn <b>Paper trading</b> OFF, connect your Gate key, set the Auto trade options, then arm it here.</p></div>';
+    let h = '<h4>Real auto trading (' + XN[realExP()] + ')</h4><div class="keybox">';
+    if (st.S.paper) return h + '<p class="help">To trade real money automatically: turn <b>Paper trading</b> OFF, connect the exchange key, set the Auto trade options, then arm it here.</p></div>';
     h += '<p class="help"><b>' + (st.autoLive ? '🤖 Armed.' : 'Off.') + '</b> <span id="al_msg">' + esc(st.autoLiveMsg || '') + '</span></p>';
     h += st.autoLive ? '<button class="go short" data-act="autolivestop">Stop auto trading now</button>' : '<button class="go" data-act="autolivearm">Arm real auto trading…</button>';
     return h + '<p class="help">Entries are limit orders (immediate-or-cancel, price-capped), each with a stop-loss and take-profit set right after the fill. Arming lasts only while the app is open and is switched off if you close the app. It stops itself if equity drops by the “Stop if equity falls” %, or if a position has no stop-loss.</p></div>';
@@ -3879,6 +4648,8 @@ function pageScript() {
       else armModal();
     }
     else if (act === 'autocfg') openSettings('auto');
+    else if (act === 'pulseresume') send({ a: 'pulseResume' });
+    else if (act === 'realex') { const x = t.dataset.ex; if (t.closest('#modal')) { st.ord = null; closeModal(); closeSheet(); } if (x && x !== realExP()) { st.S.realEx = x; st.acct = null; st.pos = []; st.acctErr = ''; st.eq = []; renderAcct(); send({ a: 'realex', ex: x }); } }
     else if (act === 'settings') { st.keyMsg = null; closeSheet(); openSheet('settings'); renderSettings(false); $('#sheet').scrollTop = 0; }
     else if (act === 'bt') { closeSheet(); openSheet('bt'); renderBt(); $('#sheet').scrollTop = 0; }
     else if (act === 'btrun') { st.btBusy = true; st.bt = null; st.btProg = null; renderBtOut(); send({ a: 'backtest', ex: st.btCfg.ex, days: st.btCfg.days, coins: st.btCfg.coins, minScore: st.btCfg.min }); }
@@ -3896,7 +4667,7 @@ function pageScript() {
     }
     else if (act === 'prep') {
       const r = st.res.find(x => x.id === st.detail);
-      if (!r || (r.ex !== 'gate' && !st.S.paper)) return;
+      if (!r || (!st.S.paper && TEX.indexOf(r.ex) < 0)) return;
       const setup = st.strat === 'sweep' && r.sweep ? 'sweep' : 'trend';
       openModal('<h3><span class="spin"></span>Checking balance and price…</h3>', 'wait');
       st.waitPv = 'r' + Date.now().toString(36);
@@ -3910,9 +4681,9 @@ function pageScript() {
       if (opened) { closeSheet(); window.scrollTo(0, 0); }
     }
     else if (act === 'askclose' || act === 'closenow') {
-      const c = t.dataset.c;
-      if (act === 'closenow') { send({ a: 'close', c }); st.ord = null; closeModal(); closeSheet(); return; }
-      openModal('<h3>Close ' + esc(sym(c)) + ' at market?</h3><p class="fine">This sends a market order on Gate that closes the whole position and cancels its TP/SL orders.</p><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go short" data-act="closenow" data-c="' + esc(c) + '">Close now</button></div>', 'ask');
+      const c = t.dataset.c, cx = TEX.indexOf(t.dataset.ex) >= 0 ? t.dataset.ex : realExP();
+      if (act === 'closenow') { send({ a: 'close', c, ex: cx }); st.ord = null; closeModal(); closeSheet(); return; }
+      openModal('<h3>Close ' + esc(sym(c)) + ' at market?</h3><p class="fine">This sends a market order on ' + XN[cx] + ' that closes the whole position and cancels its TP/SL orders.</p><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go short" data-act="closenow" data-c="' + esc(c) + '" data-ex="' + cx + '">Close now</button></div>', 'ask');
     }
     else if (act === 'web') send({ a: 'open', id: st.detail });
     else if (act === 'rememberkeys') { st.remember = !!t.checked; send({ a: 'remember', on: st.remember }); }
@@ -4087,8 +4858,8 @@ async function main() {
 
 if (typeof __GR_TEST__ !== 'undefined') {
   __GR_TEST__.exports = {
-    sha512, hmacSha512, sha256, hmacSha256, b64, exBalance, exConnect, exCreds, paperSize, paperCheck, paperGroups, paperCurve, eqSample, eqSeries, thin, tagsOf, autoPlace, autoCands, liveAuto, privateClient, manageLive, manageRest, autoRegister, cancelOrphans, autoArm, autoStop, doPreview, doOrder, paperFillCheck, paperFill, paperPnl, paperOpen, paperClose, paperMsg, paperLoad, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
-    roundStep, priceStr, stepDecimals, cleanSettings, parsePins, buildHTML, buildWidget, makeGate, scanMarket, ST, main, DEFAULTS,
+    sha512, hmacSha512, sha256, hmacSha256, b64, exBalance, exConnect, exCreds, paperSize, paperCheck, paperGroups, paperCurve, eqSample, eqSeries, thin, tagsOf, autoPlace, autoCands, liveAuto, buildAcctWidget, widgetData, writeStatus, runWidget, TX, xCall, trimZeros, previewX, doOrderX, closeX, refreshAccountX, manageLiveX, sweepOrphansX, realSnap, realEx, hasTradeKey, pulseUpdate, pulseSkip, pulsePaused, pulseMsg, privateClient, manageLive, manageRest, autoRegister, cancelOrphans, autoArm, autoStop, doPreview, doOrder, paperFillCheck, paperFill, paperPnl, paperOpen, paperClose, paperMsg, paperLoad, utf8, toHex, ema, sma, rsi, atr, macd, adx, analyzeTF, evaluateCoin, sizeOrder, toCols,
+    roundStep, priceStr, stepDecimals, cleanSettings, parsePins, buildHTML, buildWidget, makeGate, scanMarket, ST, main, DEFAULTS, ADP,
     tfInd, tfSnap, trendSignal, sweepSetup, ofVerdict, aggregateBars, stepTrade, tradeR, simulate, btStats, loadHistory,
     ADP, normBase, splitId, enabledEx, histWindows, compactScan, streamMsg, maybeNotify, pollBook, handleAction, EXS, EXN, liteHTML, probeUI
   };
