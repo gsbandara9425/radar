@@ -28,6 +28,8 @@ const Keychain = (() => {
     set(k, v) { mem[k] = String(v); if (rem) ls(() => localStorage.setItem(P + k, String(v))); },
     remove(k) { delete mem[k]; ls(() => localStorage.removeItem(P + k)); },
     remember(on) {
+      // Keys read back from the device stay usable until the page closes, also when "remember" is switched off.
+      if (!on) ls(() => Object.keys(localStorage).filter(k => k.indexOf(P) === 0).forEach(k => { const n = k.slice(P.length); if (!(n in mem)) mem[n] = localStorage.getItem(k); }));
       rem = !!on;
       ls(() => localStorage.setItem('grkc_remember', rem ? '1' : '0'));
       if (rem) Object.keys(mem).forEach(k => ls(() => localStorage.setItem(P + k, mem[k])));
@@ -134,7 +136,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -157,7 +159,7 @@ const MEXC_HOSTS = ['https://api.mexc.com', 'https://contract.mexc.com'];
 const BITGET_HOST = 'https://api.bitget.com';
 const BG_PT = 'usdt-futures';
 const MEXC_IV = { '1m': 'Min1', '5m': 'Min5', '15m': 'Min15' };
-const ID_RE = /^(gate|binance|mexc|bitget):([A-Z0-9_]{1,40})$/;
+const ID_RE = /^(gate|binance|mexc|bitget):([^\s:|]{1,40})$/; // names can hold non-Latin letters
 const TRADFI = /^(XAU|XAG|XPT|XPD)$/;
 
 const DEFAULTS = {
@@ -494,6 +496,7 @@ function trendSignal(A, price, tk, spec, S, of) {
   };
 }
 
+const SWEEP_MIN_SL = 0.0012; // smallest stop distance a sweep trade may have (share of the price)
 // Sweep & reclaim: price runs the stops beyond a recent 1h/2h swing, then closes back inside.
 // Stop goes just beyond the sweep wick, so it is usually much tighter than the trend stop.
 function sweepSetup(m1, i1, m5, i5, A, price, tk, spec, S, of) {
@@ -520,7 +523,7 @@ function sweepSetup(m1, i1, m5, i5, A, price, tk, spec, S, of) {
     if ((price - L) * d <= 0) return null;
     const stop = ext - d * Math.max(0.15 * at1, price * 0.0005);
     const slPct = (price - stop) * d / price;
-    if (!(slPct >= 0.0012 && slPct <= 0.012)) return null;
+    if (!(slPct >= SWEEP_MIN_SL && slPct <= 0.012)) return null;
     let vmax = 0, vs = 0;
     for (let j = jx; j <= i1; j++) if (m1.v[j] > vmax) vmax = m1.v[j];
     for (let j = jx - 21; j <= jx - 2; j++) vs += m1.v[j];
@@ -725,6 +728,12 @@ async function runBacktest(o) {
   });
 }
 
+// Rounds a size down to what the exchange accepts. Binance and Bitget use a step in coins that can be above 1 (1000 PEPE);
+// Gate counts whole contracts, or its minimum size on decimal contracts.
+function floorSize(q, spec) {
+  const minS = num(spec.order_size_min, 1) || 1, dec = !!spec.enable_decimal && minS < 1, step = dec || (spec.unitBase && minS > 1) ? minS : 1;
+  return parseFloat((Math.floor(q / step + 1e-9) * step).toFixed(dec ? stepDecimals(spec.order_size_min) : 0));
+}
 function sizeOrder(sig, spec, acct, S, price) {
   const errors = [], notes = [];
   const d = sig.d, tick = spec.order_price_round || '0.0001';
@@ -745,8 +754,7 @@ function sizeOrder(sig, spec, acct, S, price) {
   size = Math.min(size, num(spec.order_size_max, 1e12), mktMax > 0 ? mktMax : 1e12);
   const minS = num(spec.order_size_min, 1) || 1;
   const dec = !!spec.enable_decimal && minS < 1;
-  size = dec ? Math.floor(size / minS + 1e-9) * minS : Math.floor(size + 1e-9);
-  size = parseFloat(size.toFixed(dec ? stepDecimals(spec.order_size_min) : 0));
+  size = floorSize(size, spec);
   const minQ = Math.max(minS, num(spec.min_qty, 0));
   if (!(size >= minQ) && mult > 0 && avail > 0) {
     const oneRisk = minQ * slDist * mult;
@@ -814,7 +822,7 @@ function cleanSettings(s) {
 function loadSettings() { return cleanSettings(readJSON('settings.json', {})); }
 // Pins are coin names (BTC, SOL, PEPE) so they work on every exchange; old "BTC_USDT" pins still parse.
 function parsePins(s) {
-  return String(s || '').toUpperCase().split(/[\s,;]+/).map(x => x.replace(/[^A-Z0-9_]/g, '').replace(/_?USDT$/, '').replace(/_/g, ''))
+  return String(s || '').toUpperCase().split(/[\s,;]+/).map(x => x.replace(/[^\p{L}\p{N}_]/gu, '').replace(/_?USDT$/, '').replace(/_/g, ''))
     .filter(Boolean).filter((x, i, a) => a.indexOf(x) === i).slice(0, 20);
 }
 function keyNames(testnet) { return testnet ? ['gr_test_key', 'gr_test_secret'] : ['gr_live_key', 'gr_live_secret']; }
@@ -830,6 +838,8 @@ function qstr(query) {
   return query ? Object.keys(query).filter(k => query[k] !== undefined && query[k] !== null && query[k] !== '')
     .map(k => { const v = String(query[k]); return k + '=' + (/^[A-Za-z0-9_.\-]*$/.test(v) ? v : encodeURIComponent(v)); }).join('&') : '';
 }
+// Order ids can be longer than a JavaScript number can hold exactly. Read those as text, or a cancel would go to a wrong id.
+function parseIds(text) { return JSON.parse(text.replace(/("(?:id|algoId)"\s*:\s*)(\d{16,})/g, '$1"$2"')); }
 // Spaces out requests per exchange so each stays under its public rate limit.
 async function throttle(key, ms) {
   if (!ms) return;
@@ -860,7 +870,7 @@ function makeGate(o) {
     catch (e) { const er = new Error('Network error - check internet (' + errMsg(e) + ')'); er.label = 'NETWORK'; throw er; }
     const status = (req.response && req.response.statusCode) || 0;
     let data = null;
-    try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+    try { data = text ? parseIds(text) : null; } catch (e) { data = null; }
     if (status >= 200 && status < 300) return data === null ? {} : data;
     if ((status === 429 || status >= 500) && method === 'GET' && (attempt || 0) < 2) {
       await sleep(1200 * ((attempt || 0) + 1));
@@ -884,7 +894,7 @@ function tradePublic() { return makeGate({ host: tradeHost() }); }
 function privateClient() {
   const k = getKeys();
   if (!k) throw new Error('Add your Gate API key in Settings first');
-  return makeGate({ host: tradeHost(), key: k.key, secret: k.secret });
+  return Object.assign(makeGate({ host: tradeHost(), key: k.key, secret: k.secret }), { test: !!ST.S.testnet });
 }
 async function syncTime() {
   try {
@@ -1062,12 +1072,12 @@ const ADP = {
     },
     async candles(c, tf, limit) {
       const sec = TF_SEC[tf], nowS = nowSec(), lastClosed = Math.floor(nowS / sec) * sec - sec;
-      return mexcBars(await rest('mexc').get('/api/v1/contract/kline/' + c, { interval: MEXC_IV[tf], start: lastClosed - (limit - 1) * sec, end: Math.floor(nowS) }));
+      return mexcBars(await rest('mexc').get('/api/v1/contract/kline/' + encodeURIComponent(c), { interval: MEXC_IV[tf], start: lastClosed - (limit - 1) * sec, end: Math.floor(nowS) }));
     },
     hp: 1999, hs: 1998,
-    async history(c, from, to) { return mexcBars(await rest('mexc').get('/api/v1/contract/kline/' + c, { interval: 'Min1', start: from, end: to })); },
+    async history(c, from, to) { return mexcBars(await rest('mexc').get('/api/v1/contract/kline/' + encodeURIComponent(c), { interval: 'Min1', start: from, end: to })); },
     async book(c, sp) {
-      const ob = sides(await rest('mexc').get('/api/v1/contract/depth/' + c, { limit: 20 })), m = num(sp && sp.quanto_multiplier, 1);
+      const ob = sides(await rest('mexc').get('/api/v1/contract/depth/' + encodeURIComponent(c), { limit: 20 })), m = num(sp && sp.quanto_multiplier, 1);
       const f = x => [num(x[0]), num(x[1]) * m];
       return { bids: ob.bids.map(f), asks: ob.asks.map(f) };
     },
@@ -1258,6 +1268,8 @@ function streamMsg(res) {
   pick(res.results, 10);
   const meta = {};
   res.results.forEach(r => { const sp = specOf(r.ex, r.c) || {}; meta[r.id] = { m: num(sp.quanto_multiplier, 1), a: r.atr1, v: r.vol }; });
+  // An open position can be on a coin that is not in this scan: its contract size is still needed to turn trades into USDT.
+  want.forEach(id => { const q = meta[id] ? null : splitId(id), sp = q && specOf(q.ex, q.c); if (sp) meta[id] = { m: num(sp.quanto_multiplier, 1), a: 0, v: 0 }; });
   return { t: 'stream', on: !!ST.S.flow, want: want.slice(0, 16), meta };
 }
 
@@ -1370,6 +1382,7 @@ async function refreshAccount() {
       g.get('/futures/' + SETTLE + '/price_orders', { status: 'open' }),
       g.get('/futures/' + SETTLE + '/orders', { status: 'open' }).catch(() => null)
     ]);
+    if (g.test !== !!ST.S.testnet) { wait = 0; return; } // testnet was switched while this was loading: these numbers belong to the other account
     const positions = slimPositions(r[1], r[2]);
     if (!WEB && !ST.S.paper) {
       try {
@@ -1377,7 +1390,7 @@ async function refreshAccount() {
         if (Object.keys(ST.rest).length && r[3]) await manageRest(g, r[1], r[3]);
         if (Object.keys(ST.atr).length) await manageLive(g, r[1], r[2]);
       } catch (e) { console.log('manage: ' + errMsg(e)); }
-      if (Object.keys(ST.rest).length) wait = 6000; else if (Object.keys(ST.atr).length) wait = 12000;
+      if (Object.keys(ST.rest).length) wait = Object.keys(ST.rest).some(id => ST.rest[id].gone) ? 1500 : 6000; else if (Object.keys(ST.atr).length) wait = 12000;
     }
     ST.posList = positions.map(p => p.id);
     const sa = slimAccount(r[0]);
@@ -1490,16 +1503,19 @@ function paperOpen(pv) {
   const sl = pv.setup === 'sweep' ? pv.stop : entry * (1 - d * P.slPct);
   const risk = Math.abs(entry - sl), tp = pv.setup === 'sweep' ? entry + d * risk * ST.S.tpR : entry * (1 + d * P.tpPct);
   const pos = {
-    id: pv.ex + ':' + pv.c, ex: pv.ex, c: pv.c, b: P.base, d, dir: pv.dir, entry, qty: P.size, margin: P.margin, lev: P.lev, fr: P.fr,
+    id: pv.ex + ':' + pv.c, ex: pv.ex, c: pv.c, b: P.base, nb: normBase(P.base), d, dir: pv.dir, entry, qty: P.size, margin: P.margin, lev: P.lev, fr: P.fr,
     sl, tp, risk: P.size * risk + P.size * entry * P.fr * 2, openedAt: Date.now(), barT: Math.floor(Date.now() / 60e3) * 60, setup: pv.setup, tick: pv.spec.order_price_round || '0.0001', tags: pv.tags
   };
   paperInit(pos);
+  ST.paper.ord = ST.paper.ord.filter(x => x.id !== pos.id); // one trade per coin and exchange: this one replaces a waiting auto order
   ST.paper.pos.push(pos);
   paperSave();
   return pos;
 }
 // Walks 1m candles after the entry bar. Stop wins when a bar touches both levels.
-// Also manages the trade: partial take-profit, break-even and trailing stop. Mutates p (sl, qty, realized, flags, dirty).
+// Also manages the trade: partial take-profit, break-even and trailing stop. Mutates p (sl, qty, realized, flags, dirty, barT).
+// This runs again every few seconds, so barT moves past finished candles and the newest candle is checked against the stop it
+// started with (barSl). Otherwise a stop just moved to break-even would be "hit" by prices from before the move.
 function paperBE(p) { return p.entry * (1 + p.d * 2 * p.fr); }
 function paperTighten(p, v) { if (p.d > 0 ? v > p.sl : v < p.sl) { p.sl = v; p.dirty = true; } }
 function paperPartial(p, px) {
@@ -1513,28 +1529,37 @@ function paperPartial(p, px) {
   paperTighten(p, paperBE(p));
 }
 function paperCheck(p, bars) {
-  const S = ST.S, d = p.d, r1 = p.risk1 || Math.abs(p.entry - p.sl);
-  for (const b of bars.slice().sort((a, z) => a.t - z.t)) {
-    if (b.t <= p.barT) continue;
-    const slHit = d > 0 ? b.l <= p.sl : b.h >= p.sl;
-    if (slHit) { const base = d > 0 ? Math.min(b.o, p.sl) : Math.max(b.o, p.sl); return { hit: p.beOn || p.partial ? 'be' : 'sl', px: base * (1 - d * PAPER_SLIP), t: b.t }; }
-    const fav = d > 0 ? b.h : b.l, reach = R => (d > 0 ? fav >= p.entry + r1 * R : fav <= p.entry - r1 * R);
-    if (S.partialPct > 0 && !p.partial && reach(S.partialAt)) paperPartial(p, p.entry + d * r1 * S.partialAt);
+  const S = ST.S, d = p.d, r1 = p.risk1 || Math.abs(p.entry - p.sl), list = bars.filter(b => b.t > p.barT).sort((a, z) => a.t - z.t);
+  const stopped = (sl, base, t) => ({ hit: (p.sl0 > 0 ? (sl - p.sl0) * d > 0 : p.beOn || p.partial) ? 'be' : 'sl', px: base * (1 - d * PAPER_SLIP), t });
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    if (p.barSlT !== b.t) { p.barSlT = b.t; p.barSl = p.sl; }
+    const sl = p.barSl;
+    if (d > 0 ? b.l <= sl : b.h >= sl) return stopped(sl, d > 0 ? Math.min(b.o, sl) : Math.max(b.o, sl), b.t);
+    const fav = d > 0 ? b.h : b.l, reach = R => (d > 0 ? fav >= p.entry + r1 * R : fav <= p.entry - r1 * R), first = p.entry + d * r1 * S.partialAt;
+    if (S.partialPct > 0 && !p.partial && reach(S.partialAt) && (p.tp - first) * d > 0) paperPartial(p, first);
     if (d > 0 ? b.h >= p.tp : b.l <= p.tp) return { hit: 'tp', px: p.tp, t: b.t };
     if (S.trailMode !== 'off' && reach(S.trailAt)) p.beOn = true;
     if (p.beOn && S.trailMode !== 'off') {
       paperTighten(p, paperBE(p));
       if (S.trailMode === 'trail') paperTighten(p, fav - d * S.trailDist * r1);
     }
+    // A candle closes after its best price, so a close beyond the stop moved in this candle means that stop was hit too.
+    if (p.sl !== sl && (d > 0 ? b.c <= p.sl : b.c >= p.sl)) return stopped(p.sl, p.sl, b.t);
+    if (i < list.length - 1) p.barT = b.t;
   }
   return null;
 }
 function paperPnl(p, px) { return (p.realized || 0) + p.d * (px - p.entry) * p.qty - p.qty * p.entry * p.fr - p.qty * px * p.fr; }
-function paperClose(p, px, why) {
+// t = open time of the candle that closed the trade, when it was found afterwards (the app was closed or suspended).
+function barEnd(t) { return t > 0 ? Math.min(Date.now(), (t + 60) * 1000) : Date.now(); }
+function paperClose(p, px, why, t) {
   const P = ST.paper, pnl = paperPnl(p, px);
-  P.pos = P.pos.filter(x => x.id !== p.id);
+  if (P.pos.indexOf(p) < 0) return; // already closed, or the account was reset meanwhile
+  P.pos = P.pos.filter(x => x !== p);
+  if (ST.paperPx) delete ST.paperPx[p.id];
   P.bal += pnl;
-  P.hist.unshift({ ex: p.ex, c: p.c, b: p.b, dir: p.dir, entry: p.entry, exit: px, qty: p.qty, pnl, r: p.risk > 0 ? pnl / p.risk : 0, why, openedAt: p.openedAt, closedAt: Date.now(), tick: p.tick, tags: p.tags, partial: !!p.partial });
+  P.hist.unshift({ ex: p.ex, c: p.c, b: p.b, dir: p.dir, entry: p.entry, exit: px, qty: p.qty, pnl, r: p.risk > 0 ? pnl / p.risk : 0, why, openedAt: p.openedAt, closedAt: barEnd(t), tick: p.tick, tags: p.tags, partial: !!p.partial });
   P.hist = P.hist.slice(0, 500);
   paperSave();
   const txt = (why === 'tp' ? 'Take-profit hit' : why === 'sl' ? 'Stop-loss hit' : why === 'be' ? 'Stopped at break-even/trail' : 'Closed') + ': ' + p.dir + ' ' + p.b + ' ' + (pnl >= 0 ? '+' : '-') + Math.abs(pnl).toFixed(2) + ' USDT (paper)';
@@ -1597,27 +1622,55 @@ function paperMsg() {
   const upl = pos.reduce((s, x) => s + x.upl, 0), today = P.hist.filter(h => h.closedAt >= dayStart()).reduce((a, h) => a + h.pnl, 0);
   return { t: 'paper', ord: (P.ord || []).map(o => Object.assign({}, o)), auto: { on: !!ST.S.autoOn, ok: !!ST.S.paper, max: ST.S.autoMax, used: P.pos.length + (P.ord || []).length, msg: ST.autoMsg }, curve: paperCurve(P), today, risk: paperRisk(P, pos, today), bal: P.bal, start: P.start, avail: paperAvail(P), margin: paperMargin(P), upl, equity: P.bal + upl, pos, hist: P.hist.slice(0, 60), stats: paperStats(P), groups: paperGroups(P) };
 }
+// 1m candles since a trade or order was last checked. After a long break (app closed) they come in pages, so a stop, target or fill in between is not missed.
+async function paperBars(x) {
+  const A = ADP[x.ex], now = Date.now() / 1000, need = Math.ceil((now - x.barT) / 60) + 3;
+  if (need <= 600) return A.candles(x.c, '1m', Math.max(5, need));
+  const map = {}, end = Math.floor(now / 60) * 60;
+  try {
+    for (let from = Math.max(x.barT, end - 14 * 86400); from <= end; from += A.hs * 60) {
+      (await A.history(x.c, from, Math.min(end, from + (A.hp - 1) * 60))).forEach(b => { if (b.c > 0) map[b.t] = b; });
+    }
+  } catch (e) {
+    if (!(e.status >= 400 && e.status < 500 && e.status !== 429) && !Object.keys(map).length) throw e; // no connection: try again on the next round
+    console.log('paper history ' + x.id + ': ' + errMsg(e));
+  }
+  const bars = Object.keys(map).map(t => map[t]);
+  return bars.length ? bars : A.candles(x.c, '1m', 600);
+}
 async function paperTick() {
   ST.paperBusy = true;
   try {
     ST.paperPx = ST.paperPx || {};
+    const drop = o => { ST.paper.ord = ST.paper.ord.filter(x => x !== o); paperSave(); };
+    const expire = o => { drop(o); toast('Paper limit order expired: ' + o.dir + ' ' + o.b, 'ok'); };
+    // While candles load the user can close, cancel or reset: anything no longer in the account is left alone.
     for (const o of (ST.paper.ord || []).slice()) {
       try {
-        if (Date.now() >= o.expireAt) { ST.paper.ord = ST.paper.ord.filter(x => x.id !== o.id); paperSave(); toast('Paper limit order expired: ' + o.dir + ' ' + o.b, 'ok'); continue; }
-        const lim = clamp(Math.ceil((Date.now() / 1000 - o.barT) / 60) + 3, 5, 600);
-        const bars = await ADP[o.ex].candles(o.c, '1m', lim);
+        if (ST.paper.pos.some(x => x.id === o.id)) { drop(o); continue; }
+        const bars = await paperBars(o);
+        if (ST.paper.ord.indexOf(o) < 0) continue;
         const f = paperFillCheck(o, bars);
         if (f) { const pos = paperFill(o, f.t); toast('Paper limit filled: ' + pos.dir + ' ' + pos.b + ' @ ' + priceStr(pos.entry, pos.tick), 'ok'); }
-      } catch (e) { console.log('paper order ' + o.id + ': ' + errMsg(e)); }
+        else if (Date.now() >= o.expireAt) expire(o);
+      } catch (e) {
+        console.log('paper order ' + o.id + ': ' + errMsg(e));
+        if (Date.now() >= o.expireAt + 10 * 60e3 && ST.paper.ord.indexOf(o) >= 0) expire(o);
+      }
     }
     for (const p of ST.paper.pos.slice()) {
       try {
-        const lim = clamp(Math.ceil((Date.now() / 1000 - p.barT) / 60) + 3, 5, 600);
-        const bars = await ADP[p.ex].candles(p.c, '1m', lim);
-        if (!bars.length) continue;
-        const hit = paperCheck(p, bars);
-        if (p.dirty) { p.dirty = false; paperSave(); if (p.partial && !p.partialToast) { p.partialToast = true; toast('Paper partial take-profit: ' + p.b + ', stop moved to break-even', 'ok'); } }
-        if (hit) { paperClose(p, hit.px, hit.hit); delete ST.paperPx[p.id]; }
+        const bars = await paperBars(p);
+        if (!bars.length || ST.paper.pos.indexOf(p) < 0) continue;
+        const from = p.barT, hit = paperCheck(p, bars);
+        if (p.dirty || p.barT !== from) {
+          const tell = p.partial && !p.partialToast;
+          p.dirty = false;
+          if (tell) p.partialToast = true;
+          paperSave();
+          if (tell) toast('Paper partial take-profit: ' + p.b + ', stop moved to break-even', 'ok');
+        }
+        if (hit) paperClose(p, hit.px, hit.hit, hit.t);
         else { const l = bars.slice().sort((a, z) => a.t - z.t).pop(); if (l && l.c > 0) ST.paperPx[p.id] = l.c; }
       } catch (e) { console.log('paper ' + p.id + ': ' + errMsg(e)); }
     }
@@ -1629,6 +1682,7 @@ async function paperTick() {
 function paperFillCheck(o, bars) {
   for (const b of bars.slice().sort((a, z) => a.t - z.t)) {
     if (b.t <= o.barT) continue;
+    if (o.expireAt && b.t * 1000 >= o.expireAt) break;
     if (o.d > 0 ? b.l <= o.limit : b.h >= o.limit) return { t: b.t };
   }
   return null;
@@ -1637,8 +1691,8 @@ function paperFill(o, barT) {
   const P = ST.paper;
   P.ord = P.ord.filter(x => x.id !== o.id);
   const entry = o.limit, risk = Math.abs(entry - o.sl);
-  const pos = { id: o.id, ex: o.ex, c: o.c, b: o.b, d: o.d, dir: o.dir, entry, qty: o.qty, margin: o.margin, lev: o.lev, fr: o.fr, sl: o.sl, tp: o.tp,
-    risk: o.qty * risk + o.qty * entry * o.fr * 2, openedAt: Date.now(), barT, setup: o.setup, tick: o.tick, auto: true, tags: o.tags };
+  const pos = { id: o.id, ex: o.ex, c: o.c, b: o.b, nb: o.nb, d: o.d, dir: o.dir, entry, qty: o.qty, margin: o.margin, lev: o.lev, fr: o.fr, sl: o.sl, tp: o.tp,
+    risk: o.qty * risk + o.qty * entry * o.fr * 2, openedAt: barEnd(barT), barT, setup: o.setup, tick: o.tick, auto: true, tags: o.tags };
   paperInit(pos);
   P.pos.push(pos);
   paperSave();
@@ -1734,18 +1788,18 @@ function autoPlace(results) {
   const dayPnl = P.hist.filter(h => h.closedAt >= midnight.getTime()).reduce((a, h) => a + h.pnl, 0);
   if (dayPnl <= -P.start * S.autoStopPct / 100) { ST.autoMsg = 'Daily loss limit reached (' + dayPnl.toFixed(2) + ' USDT). No new trades until tomorrow.'; return 0; }
   if (pulsePaused()) { ST.autoMsg = pulsePaused() + ' Open trades keep their stop-loss.'; return 0; }
-  const cooling = (ex, c) => P.hist.some(h => h.ex === ex && h.c === c && Date.now() - h.closedAt < S.autoCool * 60e3);
+  const cooling = key => P.hist.some(h => normBase(h.b) === key && Date.now() - h.closedAt < S.autoCool * 60e3); // per coin, on any exchange
   const used = () => P.pos.length + P.ord.length;
   const free = S.autoMax - used();
   if (free <= 0) { ST.autoMsg = 'Full: ' + used() + '/' + S.autoMax + ' trades. Waiting for one to close.'; return 0; }
   const cands = autoCands(results, S);
-  let placed = 0;
+  let placed = 0, short = '';
   const taken = {};
-  for (const x of P.pos.concat(P.ord)) taken[(x.nb || x.b)] = 1;
+  for (const x of P.pos.concat(P.ord)) taken[x.nb || normBase(x.b)] = 1;
   for (const x of cands) {
     if (placed >= free) break;
     const r = x.r, key = r.nb || r.b || r.c;
-    if (taken[key] || taken[r.b] || cooling(r.ex, r.c)) continue;
+    if (taken[key] || taken[r.b] || cooling(key)) continue;
     const spec = specOf(r.ex, r.c) || {}, tick = spec.order_price_round || '0.0001';
     const price = r.price, d = x.d;
     let slPct = x.slPct, tpPct = x.tpPct;
@@ -1753,12 +1807,13 @@ function autoPlace(results) {
     if (!(slPct > 0) || slPct > 0.03) continue;
     const lim = price * (1 - d * S.autoOffset / 100);
     const sl = x.setup === 'sweep' ? x.stop : lim * (1 - d * slPct);
+    if (x.setup === 'sweep' && (lim - sl) * d / lim < SWEEP_MIN_SL) continue; // the pullback would put the entry at or past its own stop
     const slD = Math.abs(lim - sl) / lim, tp = lim * (1 + d * (x.setup === 'sweep' ? slD * S.tpR : tpPct));
     const lev = Math.max(1, Math.min(S.autoLev, num(spec.leverage_max, 20)));
     const liq = 1 / lev - num(spec.maintenance_rate, 0.005);
     if (slD >= liq * 0.85) continue;
     const margin = S.autoMargin, avail = paperAvail(P);
-    if (margin > avail) { ST.autoMsg = 'Not enough free paper balance for another ' + margin + ' USDT margin.'; break; }
+    if (margin > avail) { short = 'Not enough free paper balance for another ' + margin + ' USDT margin.'; break; }
     const qty = parseFloat((margin * lev / lim).toPrecision(4));
     if (!(qty > 0) || qty * lim < 5) continue;
     const fr = num(spec.taker_fee_rate, 0.0005), now = Date.now();
@@ -1766,7 +1821,7 @@ function autoPlace(results) {
       placedAt: now, expireAt: now + S.autoExpire * 60e3, barT: Math.floor(now / 60e3) * 60, setup: x.setup, tick, score: x.score, tags: tagsOf(r, x.setup) });
     taken[key] = 1; placed++;
   }
-  ST.autoMsg = placed ? 'Placed ' + placed + ' limit order' + (placed > 1 ? 's' : '') + ' · ' + used() + '/' + S.autoMax + ' trades' : (cands.length ? 'No new setup fits right now · ' : 'No setup passes your filters · ') + used() + '/' + S.autoMax + ' trades';
+  ST.autoMsg = placed ? 'Placed ' + placed + ' limit order' + (placed > 1 ? 's' : '') + ' · ' + used() + '/' + S.autoMax + ' trades' : short || (cands.length ? 'No new setup fits right now · ' : 'No setup passes your filters · ') + used() + '/' + S.autoMax + ' trades';
   if (placed) { paperSave(); toast('Auto: ' + placed + ' paper limit order' + (placed > 1 ? 's' : '') + ' placed', 'ok'); }
   return placed;
 }
@@ -1806,7 +1861,7 @@ async function xCall(ex, method, path, params, body) {
   catch (e) { const er = new Error('Network error - check internet (' + errMsg(e) + ')'); er.label = 'NETWORK'; throw er; }
   const status = (req.response && req.response.statusCode) || 0;
   let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+  try { data = text ? parseIds(text) : null; } catch (e) { data = null; }
   if (status >= 200 && status < 300) {
     if (ex === 'binance' && !(data && typeof data.code === 'number' && data.code < 0)) return data;
     if (ex === 'bitget' && data && String(data.code) === '00000') return data.data;
@@ -2102,9 +2157,11 @@ async function manageLiveX(ex, pos) {
     if (t.ex !== ex) continue;
     const c = t.c, p = pos.find(x => x.c === c && x.size !== 0);
     if (!p) {
+      // pos can be older than this trade (read while its entry was still filling), so ask again first.
+      try { if ((await T.positions(c)).length) continue; } catch (e) { console.log('recheck ' + c + ': ' + errMsg(e)); continue; }
       // The trade is over (stop, target or closed in the app): remove this app's remaining stop / target on the coin.
       delete ST.atr[k]; ST.coolLive[k] = Date.now();
-      try { if (!(await T.positions(c)).length) for (const o of (await T.triggers(c)).filter(x => x.mine)) await T.cancelTrig(c, o.id, o.planType); } catch (e) { console.log('cleanup ' + c + ': ' + errMsg(e)); }
+      try { for (const o of (await T.triggers(c)).filter(x => x.mine)) await T.cancelTrig(c, o.id, o.planType); } catch (e) { console.log('cleanup ' + c + ': ' + errMsg(e)); }
       continue;
     }
     const mark = p.mark, d = t.d;
@@ -2114,9 +2171,7 @@ async function manageLiveX(ex, pos) {
     try {
       if (S.partialPct > 0 && !t.partial && R >= S.partialAt && t.tries < 3) {
         t.tries++;
-        const spec = t.spec || {}, step0 = num(spec.order_size_min, 1) || 1, dec = !!spec.enable_decimal && step0 < 1, full = Math.abs(p.size);
-        let q = full * S.partialPct / 100;
-        q = dec ? Math.floor(q / step0 + 1e-9) * step0 : Math.floor(q + 1e-9);
+        const spec = t.spec || {}, step0 = num(spec.order_size_min, 1) || 1, full = Math.abs(p.size), q = floorSize(full * S.partialPct / 100, spec);
         if (q >= num(spec.min_qty, step0) && q < full) {
           const lim = d > 0 ? roundStep(mark * 0.997, t.tick, 'floor') : roundStep(mark * 1.003, t.tick, 'ceil');
           const got = await T.reduce(c, d, sizeStr(q, spec), priceStr(lim, t.tick));
@@ -2184,11 +2239,12 @@ function bookOpen(f) {
   B[xKey(ex, f.c)] = { ex, c: f.c, d: f.d > 0 ? 1 : -1, entry: num(f.fill), sl0: num(f.slP), tp0: num(f.tpP), at: Date.now(), test: ex === 'gate' && !!ST.S.testnet };
   writeJSON('trades_open.json', B);
 }
-// Drops trades whose position is gone (coins = contracts with an open position on ex, same Gate network).
+// Drops trades whose position is gone (coins = contracts with an open position on ex, same Gate network). The list can be a little
+// older than a trade that just opened, so new entries stay for a minute.
 function bookPrune(ex, coins) {
   const B = bookLoad(), test = ex === 'gate' && !!ST.S.testnet;
   let ch = false;
-  for (const k of Object.keys(B)) { const b = B[k]; if (b.ex === ex && !!b.test === test && coins.indexOf(b.c) < 0) { delete B[k]; ch = true; } }
+  for (const k of Object.keys(B)) { const b = B[k]; if (b.ex === ex && !!b.test === test && coins.indexOf(b.c) < 0 && Date.now() - num(b.at) > 60e3) { delete B[k]; ch = true; } }
   if (ch) writeJSON('trades_open.json', B);
 }
 // How far the price has moved from entry towards the stop (1 = at the stop), or null while it is on the profit side.
@@ -2287,7 +2343,8 @@ async function portPoll(force) {
     for (const ex of list) {
       const p = ST.port[ex];
       if (!force && p && !p.err && Date.now() - p.at < 50e3) continue;
-      try { const b = await exBalance(ex, exCreds(ex)); portNote(ex, b.equity, b.avail, b.upnl); }
+      const tn = !!ST.S.testnet;
+      try { const b = await exBalance(ex, exCreds(ex)); if (ex === 'gate' && tn !== !!ST.S.testnet) continue; portNote(ex, b.equity, b.avail, b.upnl); }
       catch (e) { ST.port[ex] = Object.assign({}, ST.port[ex] || {}, { err: errMsg(e), errAt: Date.now() }); }
     }
   } finally { ST.portBusy = false; post(portMsg()); }
@@ -2334,7 +2391,8 @@ async function autoArm(on, word) {
   if (String(word).trim().toUpperCase() !== 'AUTO') throw new Error('Type AUTO to confirm.');
   const ex = realEx();
   if (!hasTradeKey(ex)) throw new Error('Connect your ' + EXN[ex] + ' API key in Settings first.');
-  const snap = await realSnap(ex);
+  const tn = !!ST.S.testnet, snap = await realSnap(ex);
+  if (ST.S.paper || realEx() !== ex || !!ST.S.testnet !== tn) throw new Error('Settings changed while starting. Start it again.');
   if (snap.dual) throw new Error('Set your ' + EXN[ex] + ' futures position mode to One-way first.');
   const acct = snap.acct;
   if (!(acct.avail > 0)) throw new Error('No available USDT in your ' + EXN[ex] + ' futures account.');
@@ -2344,10 +2402,16 @@ async function autoArm(on, word) {
   post(autoLiveMsg());
   ST.nextScanAt = 0;
 }
+// Limit price of a resting entry, or 0 when the pullback would put it at or past a sweep's fixed stop.
+function restLimit(pv) {
+  const d = pv.d, px = pv.plan.price, off = ST.S.autoOffset / 100, tick = pv.spec.order_price_round || '0.0001';
+  const lim = d > 0 ? roundStep(px * (1 - off), tick, 'floor') : roundStep(px * (1 + off), tick, 'ceil');
+  return pv.setup === 'sweep' && (lim - pv.stop) * d / lim < SWEEP_MIN_SL ? 0 : lim;
+}
 async function placeRest(g, pid) {
   const pv = ST.previews[pid]; delete ST.previews[pid];
   const S = ST.S, P = pv.plan, d = pv.d, spec = pv.spec, c = pv.c, tick = spec.order_price_round || '0.0001', base = '/futures/' + SETTLE;
-  const lim = d > 0 ? roundStep(P.price * (1 - S.autoOffset / 100), tick, 'floor') : roundStep(P.price * (1 + S.autoOffset / 100), tick, 'ceil');
+  const lim = restLimit(pv);
   await g.post(base + '/positions/' + c + '/leverage', { leverage: String(P.lev) });
   const body = { contract: c, size: sizeStr(d * P.size, spec), price: priceStr(lim, tick), tif: 'gtc', text: REST_TAG };
   const info = { c, d, slPct: P.slPct, tpPct: P.tpPct, setup: pv.setup, stop: pv.stop, tick, spec, expireAt: Date.now() + S.autoExpire * 60e3, limit: lim };
@@ -2390,7 +2454,7 @@ async function liveAuto(results) {
     const Sa = Object.assign({}, S, { leverage: S.autoLev, riskPct: 100, maxMarginPct: S.autoMargin / Math.max(acct.avail, 1) * 100 });
     let placed = 0;
     for (const x of cands) {
-      if (free <= 0 || !ST.autoLive) break;
+      if (free <= 0 || !ST.autoLive || ST.closed) break;
       if (held[x.r.c]) continue;
       const ck = xKey(ex, x.r.c);
       if (S.autoCool > 0 && ST.coolLive[ck] && Date.now() - ST.coolLive[ck] < S.autoCool * 60e3) continue;
@@ -2399,7 +2463,9 @@ async function liveAuto(results) {
       const pv = ST.previews[pid];
       if (!pv || pv.plan.errors.length) continue;
       if (pv.plan.maxLoss > acct.total * S.riskPct / 100 * 1.25) continue;
+      if (!ST.autoLive || ST.closed) break; // stopped or closed while the order was being prepared
       if (S.autoRest && useRest) {
+        if (!restLimit(pv)) { delete ST.previews[pid]; continue; }
         try { await placeRest(snap.g, pid); placed++; free--; held[x.r.c] = 1; ST.autoFails = 0; ST.nextAcctAt = 0; }
         catch (e) { ST.autoFails = (ST.autoFails || 0) + 1; console.log('rest order ' + x.r.c + ': ' + errMsg(e)); if (ST.autoFails >= 3) { autoStop('3 orders in a row failed.'); return; } }
         continue;
@@ -2431,12 +2497,13 @@ function autoRegister(f, extra) {
   const ex = f.ex || 'gate';
   ST.atr[xKey(ex, f.c)] = Object.assign({ ex, c: f.c, d: f.d, entry: f.fill, sl: f.slP, tp: f.tpP, risk1: Math.abs(f.fill - f.slP), tick: f.tick, spec: f.spec, fr: num(f.spec && f.spec.taker_fee_rate, 0.0005), partial: false, beOn: false, best: f.fill, tries: 0, at: Date.now() }, extra || {});
 }
+// The old stop goes only after the new one is confirmed (gatePlaceTrig throws when it is not).
 async function moveStop(g, c, t, newSl, orders) {
   const rule = t.d > 0 ? 2 : 1;
-  const old = (Array.isArray(orders) ? orders : []).filter(o => o.initial && o.initial.contract === c && o.trigger && Number(o.trigger.rule) === rule).map(o => o.id);
+  const old = (Array.isArray(orders) ? orders : []).filter(o => o.initial && o.initial.contract === c && o.trigger && Number(o.trigger.rule) === rule).map(o => String(o.id));
   const id = await gatePlaceTrig(g, c, t.d, t.tick, newSl, rule);
   t.sl = newSl;
-  for (const oid of old) { if (oid && oid !== id) { try { await g.del('/futures/' + SETTLE + '/price_orders/' + oid); } catch (e) { console.log('old stop not cancelled: ' + errMsg(e)); } } }
+  for (const oid of old) { if (oid !== String(id)) { try { await g.del('/futures/' + SETTLE + '/price_orders/' + oid); } catch (e) { console.log('old stop not cancelled: ' + errMsg(e)); } } }
 }
 // Runs on every account poll. posRaw = /positions, poRaw = open price orders.
 async function manageLive(g, posRaw, poRaw) {
@@ -2445,6 +2512,9 @@ async function manageLive(g, posRaw, poRaw) {
     if ((ST.atr[c].ex || 'gate') !== 'gate') continue;
     const t = ST.atr[c], pos = (Array.isArray(posRaw) ? posRaw : []).find(p => p.contract === c && num(p.size) !== 0);
     if (!pos) {
+      // posRaw can be older than this trade (read while its entry was still filling). Ask again before touching its stop-loss.
+      try { if (num((await g.get(base + '/positions/' + c)).size) !== 0) continue; }
+      catch (e) { if (!/POSITION_NOT_FOUND/i.test(String(e.label || ''))) { console.log('recheck ' + c + ': ' + errMsg(e)); continue; } }
       delete ST.atr[c]; ST.coolLive[c] = Date.now();
       try { await g.del(base + '/price_orders', { contract: c }); } catch (e) { console.log('cleanup: ' + errMsg(e)); }
       continue;
@@ -2456,9 +2526,7 @@ async function manageLive(g, posRaw, poRaw) {
     try {
       if (S.partialPct > 0 && !t.partial && R >= S.partialAt && t.tries < 3) {
         t.tries++;
-        const spec = t.spec || {}, minS = num(spec.order_size_min, 1) || 1, dec = !!spec.enable_decimal && minS < 1, full = Math.abs(num(pos.size));
-        let q = full * S.partialPct / 100;
-        q = dec ? Math.floor(q / minS + 1e-9) * minS : Math.floor(q + 1e-9);
+        const spec = t.spec || {}, minS = num(spec.order_size_min, 1) || 1, full = Math.abs(num(pos.size)), q = floorSize(full * S.partialPct / 100, spec);
         if (q >= minS && q < full) {
           const lim = d > 0 ? roundStep(mark * 0.997, t.tick, 'floor') : roundStep(mark * 1.003, t.tick, 'ceil');
           const o = await g.post(base + '/orders', null, { contract: c, size: sizeStr(-d * q, spec), price: priceStr(lim, t.tick), tif: 'ioc', reduce_only: true, text: 't-gradar-tp1' });
@@ -2482,39 +2550,60 @@ async function manageLive(g, posRaw, poRaw) {
   }
 }
 // Resting limit orders placed by auto trading: attach SL/TP when they fill, cancel when they expire.
+// An order is forgotten only after it is off the book and still no position came of it on the next check: a cancel can fail or lose
+// the race against a fill, and positions and orders are read separately.
 async function manageRest(g, posRaw, openOrders) {
   const base = '/futures/' + SETTLE, open = {};
   (Array.isArray(openOrders) ? openOrders : []).forEach(o => { open[String(o.id)] = o; });
   for (const id of Object.keys(ST.rest)) {
-    const r = ST.rest[id], pos = (Array.isArray(posRaw) ? posRaw : []).find(p => p.contract === r.c && num(p.size) !== 0 && Math.sign(num(p.size)) === r.d);
-    if (pos) {
-      // Filled (fully or partly): stop the rest of the order, then protect the position.
-      if (open[id]) { try { await g.del(base + '/orders/' + id); } catch (e) { console.log('cancel rest: ' + errMsg(e)); } }
-      delete ST.rest[id];
-      const fill = num(pos.entry_price), d = r.d;
-      let slP = fill * (1 - d * r.slPct), tpP = fill * (1 + d * r.tpPct);
-      if (r.setup === 'sweep') { slP = r.stop; const risk = (fill - slP) * d; tpP = fill + d * risk * (r.tpPct / r.slPct); }
-      let slOk = false;
-      try { await gatePlaceTrig(g, r.c, d, r.tick, slP, d > 0 ? 2 : 1); slOk = true; } catch (e) { console.log('rest SL: ' + errMsg(e)); }
-      try { await gatePlaceTrig(g, r.c, d, r.tick, tpP, d > 0 ? 1 : 2); } catch (e) { console.log('rest TP: ' + errMsg(e)); }
-      if (!slOk) {
-        try { await g.post(base + '/orders', null, { contract: r.c, size: '0', price: '0', tif: 'ioc', close: true, text: 't-gradar-close' }); } catch (e) { console.log('rest close: ' + errMsg(e)); }
-        autoStop(r.c.replace('_USDT', '') + ' filled but the stop-loss could not be set. I tried to close it - check Gate now.');
-        return;
-      }
-      autoRegister({ c: r.c, d, fill, slP, tpP, tick: r.tick, spec: r.spec });
-      bookOpen({ ex: 'gate', c: r.c, d, fill, slP, tpP });
-      toast('Limit filled: ' + (d > 0 ? 'LONG ' : 'SHORT ') + r.c.replace('_USDT', '') + ', stop-loss and take-profit set', 'ok');
-      notifyOrderResult({ ok: true, opened: true, c: r.c, steps: [{ ok: true, text: 'Resting limit filled at ' + priceStr(fill, r.tick) + '. SL ' + priceStr(slP, r.tick) + ' / TP ' + priceStr(tpP, r.tick) }] });
-    } else if (!open[id]) { delete ST.rest[id]; }
-    else if (Date.now() >= r.expireAt) { try { await g.del(base + '/orders/' + id); } catch (e) { console.log('expire rest: ' + errMsg(e)); } delete ST.rest[id]; ST.coolLive[r.c] = Date.now(); }
+    const r = ST.rest[id];
+    if (!r || r.busy) continue; // another check is handling this one
+    r.busy = true;
+    try {
+      const pos = (Array.isArray(posRaw) ? posRaw : []).find(p => p.contract === r.c && num(p.size) !== 0 && Math.sign(num(p.size)) === r.d);
+      if (pos) {
+        // Filled (fully or partly): stop the rest of the order, then protect the position.
+        if (open[id]) { try { await g.del(base + '/orders/' + id); } catch (e) { console.log('cancel rest: ' + errMsg(e)); } }
+        delete ST.rest[id];
+        const fill = num(pos.entry_price), d = r.d;
+        let slP = fill * (1 - d * r.slPct), tpP = fill * (1 + d * r.tpPct);
+        if (r.setup === 'sweep') { slP = r.stop; const risk = (fill - slP) * d; tpP = fill + d * risk * (r.tpPct / r.slPct); }
+        let slOk = false;
+        try { await gatePlaceTrig(g, r.c, d, r.tick, slP, d > 0 ? 2 : 1); slOk = true; } catch (e) { console.log('rest SL: ' + errMsg(e)); }
+        try { await gatePlaceTrig(g, r.c, d, r.tick, tpP, d > 0 ? 1 : 2); } catch (e) { console.log('rest TP: ' + errMsg(e)); }
+        if (!slOk) {
+          try { await g.post(base + '/orders', null, { contract: r.c, size: '0', price: '0', tif: 'ioc', close: true, text: 't-gradar-close' }); } catch (e) { console.log('rest close: ' + errMsg(e)); }
+          autoStop(r.c.replace('_USDT', '') + ' filled but the stop-loss could not be set. I tried to close it - check Gate now.');
+          return;
+        }
+        // Not when testnet was switched meanwhile: this trade is on the other network than the one the app now manages.
+        if (g.test === undefined || g.test === !!ST.S.testnet) {
+          autoRegister({ c: r.c, d, fill, slP, tpP, tick: r.tick, spec: r.spec });
+          bookOpen({ ex: 'gate', c: r.c, d, fill, slP, tpP });
+        }
+        toast('Limit filled: ' + (d > 0 ? 'LONG ' : 'SHORT ') + r.c.replace('_USDT', '') + ', stop-loss and take-profit set', 'ok');
+        notifyOrderResult({ ok: true, opened: true, c: r.c, steps: [{ ok: true, text: 'Resting limit filled at ' + priceStr(fill, r.tick) + '. SL ' + priceStr(slP, r.tick) + ' / TP ' + priceStr(tpP, r.tick) }] });
+      } else if (open[id]) {
+        r.gone = false;
+        if (Date.now() >= r.expireAt) { try { await g.del(base + '/orders/' + id); } catch (e) { console.log('expire rest: ' + errMsg(e)); } ST.coolLive[r.c] = Date.now(); }
+      } else if (r.gone) delete ST.rest[id];
+      else r.gone = true;
+    } finally { r.busy = false; }
   }
 }
+// Cancels every waiting order, then keeps looking until each is gone: one that filled just before the cancel gets its stop-loss.
+// g stays on this account, also when the user switches to paper, testnet or another exchange, or removes the key meanwhile.
 async function cancelRestAll() {
-  const g = privateClient(), base = '/futures/' + SETTLE;
-  const ids = Object.keys(ST.rest);
-  ST.rest = {};
+  const g = privateClient(), base = '/futures/' + SETTLE, ids = Object.keys(ST.rest);
+  for (const id of ids) ST.rest[id].expireAt = 0;
   for (const id of ids) { try { await g.del(base + '/orders/' + id); } catch (e) { console.log('cancel ' + id + ': ' + errMsg(e)); } }
+  for (let k = 0; k < 5 && ids.some(id => ST.rest[id]); k++) {
+    if (k) await sleep(1000);
+    try { const r = await Promise.all([g.get(base + '/positions', { holding: 'true' }), g.get(base + '/orders', { status: 'open' })]); await manageRest(g, r[0], r[1]); }
+    catch (e) { console.log('cancel check: ' + errMsg(e)); }
+  }
+  const left = ids.filter(id => ST.rest[id] && !ST.rest[id].gone).length;
+  if (left) toast(left + ' waiting limit order' + (left > 1 ? 's' : '') + ' could not be cancelled. Check open orders in the Gate app.', 'error');
 }
 // At start: limit orders left behind by an earlier session have no stop-loss behind them.
 async function cancelOrphans(g, openOrders) {
@@ -2528,6 +2617,7 @@ async function paperManualClose(id) {
   const p = ST.paper.pos.find(x => x.id === id);
   if (!p) throw new Error('Position not found');
   const px = await paperPrice(p.ex, p.c, (ST.paperPx || {})[p.id] || p.entry);
+  if (ST.paper.pos.indexOf(p) < 0) return; // its stop or target closed it while the price was loading
   paperClose(p, px * (1 - p.d * PAPER_SLIP), 'manual');
   post(paperMsg());
 }
@@ -2599,23 +2689,25 @@ function gateTrig(c, d, tick, price, rule, ro) {
   if (ro) initial.reduce_only = true;
   return { initial, trigger: { strategy_type: 0, price_type: 0, price: priceStr(price, tick), rule: rule }, order_type: d > 0 ? 'close-long-position' : 'close-short-position' };
 }
-async function gateTrigExists(g, c, rule) {
+// The open trigger order at exactly this price, or ''. Compared by price, so an older stop on the same side is not taken for the new one.
+async function gateTrigId(g, c, rule, priceS) {
   try {
     const list = await g.get('/futures/' + SETTLE + '/price_orders', { status: 'open', contract: c });
-    return (Array.isArray(list) ? list : []).some(o => o.initial && o.initial.contract === c && o.trigger && Number(o.trigger.rule) === rule);
-  } catch (e) { return false; }
+    const hit = (Array.isArray(list) ? list : []).find(o => o.initial && o.initial.contract === c && o.trigger && Number(o.trigger.rule) === rule && num(o.trigger.price) === num(priceS));
+    return hit ? String(hit.id) : '';
+  } catch (e) { return ''; }
 }
 // A clear 4xx means nothing was created, so one retry without reduce_only is safe.
 // An unclear failure (timeout / 5xx) is checked against the open trigger orders before calling it failed.
 // Returns the new order id when Gate gave one.
 async function gatePlaceTrig(g, c, d, tick, price, rule) {
-  const path = '/futures/' + SETTLE + '/price_orders';
+  const path = '/futures/' + SETTLE + '/price_orders', found = () => gateTrigId(g, c, rule, priceStr(price, tick));
   try { const r = await g.post(path, null, gateTrig(c, d, tick, price, rule, true)); return r && r.id; }
   catch (e) {
-    if (unclear(e)) { if (await gateTrigExists(g, c, rule)) return null; throw e; }
+    if (unclear(e)) { const id = await found(); if (id) return id; throw e; }
     if (/KEY|SIGN|AUTH|FORBIDDEN|EXPIRED|POSITION/i.test(String(e.label || ''))) throw e;
     try { const r = await g.post(path, null, gateTrig(c, d, tick, price, rule, false)); return r && r.id; }
-    catch (e2) { if (unclear(e2) && await gateTrigExists(g, c, rule)) return null; throw e2; }
+    catch (e2) { const id = unclear(e2) ? await found() : ''; if (id) return id; throw e2; }
   }
 }
 async function doOrder(pid, silent) {
@@ -2626,8 +2718,8 @@ async function doOrder(pid, silent) {
   if (pv.plan.errors.length) throw new Error(pv.plan.errors[0]);
   if (pv.paper) {
     if (ST.paper.pos.some(x => x.id === pv.ex + ':' + pv.c)) throw new Error('Already open in paper');
-    const pos = paperOpen(pv);
-    post({ t: 'orderDone', pid, ok: true, opened: true, paper: true, steps: [{ ok: true, text: 'Paper ' + pv.dir + ' ' + pos.b + ' opened at ' + priceStr(pos.entry, pos.tick) + ' (virtual, no real money)' }, { ok: true, text: 'Stop-loss ' + priceStr(pos.sl, pos.tick) + ' · take-profit ' + priceStr(pos.tp, pos.tick) + ' are watched automatically while the app is open' }] });
+    const waiting = ST.paper.ord.some(x => x.id === pv.ex + ':' + pv.c), pos = paperOpen(pv);
+    post({ t: 'orderDone', pid, ok: true, opened: true, paper: true, steps: (waiting ? [{ ok: true, text: 'The waiting auto limit order on this coin was cancelled' }] : []).concat([{ ok: true, text: 'Paper ' + pv.dir + ' ' + pos.b + ' opened at ' + priceStr(pos.entry, pos.tick) + ' (virtual, no real money)' }, { ok: true, text: 'Stop-loss ' + priceStr(pos.sl, pos.tick) + ' · take-profit ' + priceStr(pos.tp, pos.tick) + ' are watched automatically while the app is open' }]) });
     post(paperMsg());
     return;
   }
@@ -2706,9 +2798,9 @@ async function doOrder(pid, silent) {
 function notifyOrderResult(r) {
   try {
     const n = new Notification();
-    const coin = r.c.replace('_USDT', '');
+    const coin = r.c.replace(/_?USDT$/, ''), xn = EXN[r.ex] || 'Gate';
     n.title = r.needClose ? 'Gate Radar: check ' + coin + ' now' : r.ok ? 'Gate Radar: ' + coin + ' order placed' : 'Gate Radar: ' + coin + ' order not placed';
-    n.body = r.unknown ? 'Gate did not confirm the entry. If a position opened it has no stop-loss.' : r.needClose ? 'The position is open WITHOUT a stop-loss. Close it or add a stop in Gate.' : (r.steps[r.steps.length - 1] || {}).text || '';
+    n.body = r.unknown ? xn + ' did not confirm the entry. If a position opened it has no stop-loss.' : r.needClose ? 'The position is open WITHOUT a stop-loss. Close it or add a stop in ' + xn + '.' : (r.steps[r.steps.length - 1] || {}).text || '';
     n.sound = r.needClose ? 'failure' : 'default';
     n.threadIdentifier = 'gate-radar';
     Promise.resolve(n.schedule()).catch(e => console.log('notify: ' + errMsg(e)));
@@ -2733,8 +2825,8 @@ async function saveKeys(key, secret) {
     return;
   }
   try {
-    const a = await makeGate({ host: tradeHost(), key, secret }).get('/futures/' + SETTLE + '/accounts');
-    const n = keyNames(ST.S.testnet);
+    const n = keyNames(ST.S.testnet), a = await makeGate({ host: tradeHost(), key, secret }).get('/futures/' + SETTLE + '/accounts'), was = getKeys();
+    if (ST.autoLive && (ST.autoEx || 'gate') === 'gate' && was && was.key !== key) autoStop('You changed the Gate API key.');
     Keychain.set(n[0], key); Keychain.set(n[1], secret);
     post({ t: 'keys', ok: true, msg: 'Connected (' + (ST.S.testnet ? 'testnet' : 'live') + '). Futures available: ' + fmtNum(num(a.available) || num(a.cross_available), 2) + ' USDT' });
     post(initMsg());
@@ -2831,7 +2923,10 @@ async function exBalance(ex, cr) {
   }
   if (ex === 'mexc') {
     const t = String(Math.round(ts));
-    const r = await signedGet(MEXC_HOSTS[1] + '/api/v1/private/account/assets', { 'ApiKey': cr.key, 'Request-Time': t, 'Signature': toHex(hmacSha256(utf8(cr.secret), utf8(cr.key + t))), 'Content-Type': 'application/json' });
+    const ask = host => signedGet(host + '/api/v1/private/account/assets', { 'ApiKey': cr.key, 'Request-Time': t, 'Signature': toHex(hmacSha256(utf8(cr.secret), utf8(cr.key + t))), 'Content-Type': 'application/json' });
+    let r = null;
+    try { r = await ask(MEXC_HOSTS[0]); } catch (e) { r = null; }
+    if (!r || !r.data) r = await ask(MEXC_HOSTS[1]); // the old address, in case the new one cannot be reached
     if (r.status !== 200 || !r.data || r.data.success === false) throw exErr(ex, r.status, r.data, r.text);
     const u = (Array.isArray(r.data.data) ? r.data.data : []).find(x => x.currency === 'USDT') || {};
     return { avail: num(u.availableBalance), equity: num(u.equity), upnl: num(u.unrealized) };
@@ -2860,7 +2955,8 @@ async function exConnect(ex, key, secret, pass) {
   if (!/^[A-Za-z0-9_\-]{8,128}$/.test(key) || !/^[A-Za-z0-9_\-+\/=]{8,256}$/.test(secret)) return bad('That does not look like an API key / secret for ' + EXN[ex] + '. Copy them again without spaces.');
   if (ex === 'bitget' && !/^[\x21-\x7e]{4,64}$/.test(pass)) return bad('Bitget also needs the API passphrase you chose when you created the key.');
   try {
-    const b = await exBalance(ex, { key, secret, pass });
+    const b = await exBalance(ex, { key, secret, pass }), was = exCreds(ex);
+    if (ST.autoLive && ST.autoEx === ex && was && was.key !== key) autoStop('You changed the ' + EXN[ex] + ' API key.');
     const n = exKeyNames(ex);
     Keychain.set(n[0], key); Keychain.set(n[1], secret);
     if (ex === 'bitget') Keychain.set(n[2], pass);
@@ -2877,12 +2973,14 @@ async function exRefresh(ex) {
 }
 function exDisconnect(ex) {
   if (ex === 'gate') { clearKeys(); return; }
+  if (ST.autoLive && ST.autoEx === ex) autoStop('You removed the ' + EXN[ex] + ' API key.');
   for (const k of exKeyNames(ex)) { try { if (Keychain.contains(k)) Keychain.remove(k); } catch (e) { /* ignore */ } }
   if (ST.exBal) delete ST.exBal[ex];
   post(initMsg());
 }
 
 function clearKeys() {
+  if (ST.autoLive && (ST.autoEx || 'gate') === 'gate') autoStop('You removed the Gate API key.'); // while the key can still cancel waiting orders
   const n = keyNames(ST.S.testnet);
   for (const k of n) { try { if (Keychain.contains(k)) Keychain.remove(k); } catch (e) {} }
   post({ t: 'account', none: true });
@@ -2929,12 +3027,29 @@ async function handleAction(a) {
     case 'pulseResume': if (ST.pulse) ST.pulse.pauseUntil = 0; post(pulseMsg()); toast('Auto trading resumed', 'ok'); break;
     case 'paperCancel': paperCancelOrder(String(a.id)); break;
     case 'settings': {
-      const old = ST.S, raw = Object.assign({}, old, a.s || {});
-      ST.S = cleanSettings(raw);
-      if (!old.paper && ST.S.paper && ST.autoLive) autoStop('You switched to paper trading.');
+      const old = ST.S, raw = Object.assign({}, old, a.s || {}), next = cleanSettings(raw);
+      // Real auto trading is armed for one account only. Stop it before the switch, while the old account's waiting orders can still be cancelled.
+      if (ST.autoLive) {
+        if (next.paper) autoStop('You switched to paper trading.');
+        else if (next.realEx !== old.realEx) autoStop('You switched the real trading exchange.');
+        else if (next.testnet !== old.testnet && (ST.autoEx || 'gate') === 'gate') autoStop('You switched Gate testnet ' + (next.testnet ? 'on' : 'off') + '.');
+      }
+      if (old.paper && !next.paper) {
+        // Same as the Real button: paper auto trading stops and waiting paper orders are dropped.
+        next.autoOn = false; ST.autoMsg = '';
+        if (ST.paper.ord.length) { ST.paper.ord = []; paperSave(); }
+      }
+      ST.S = next;
       writeJSON('settings.json', ST.S);
       ST.previews = {};
-      if (old.testnet !== ST.S.testnet) { post({ t: 'account', none: true }); delete ST.port.gate; post(portMsg()); ST.nextPortAt = 0; }
+      if (old.testnet !== next.testnet) {
+        // Trades managed on the other Gate network keep their stop-loss there; this app must not look for them on this one.
+        for (const k of Object.keys(ST.atr)) if ((ST.atr[k].ex || 'gate') === 'gate') delete ST.atr[k];
+        ST.orphanChecked = false;
+        delete ST.port.gate; post(portMsg()); ST.nextPortAt = 0;
+      }
+      if (old.testnet !== next.testnet || old.realEx !== next.realEx) post({ t: 'account', none: true });
+      if (old.paper !== next.paper) post(paperMsg());
       const exChanged = EXS.some(ex => old[EX_KEY[ex]] !== ST.S[EX_KEY[ex]]);
       if (exChanged && ST.last) {
         const on = enabledEx(ST.S);
@@ -3002,7 +3117,7 @@ async function handleAction(a) {
     case 'exrefresh': await exRefresh(String(a.ex)); break;
     case 'exclear': exDisconnect(String(a.ex)); delete ST.port[String(a.ex)]; post(portMsg()); toast(EXN[String(a.ex)] + ' API key removed from this device', 'ok'); break;
     case 'clearKeys': clearKeys(); delete ST.port.gate; post(portMsg()); toast('API key removed from this iPhone', 'ok'); break;
-    case 'open': { const p = splitId(a.id); if (p) Safari.open(ADP[p.ex].web(p.c)); break; }
+    case 'open': { const p = splitId(a.id); if (p) Safari.open(encodeURI(ADP[p.ex].web(p.c))); break; }
     case 'of':
       if (a.d && typeof a.d === 'object') for (const c of Object.keys(a.d)) if (ID_RE.test(c)) ST.of[c] = a.d[c];
       break;
@@ -3146,7 +3261,7 @@ async function widgetData(fam) {
   if (S.paper) {
     const P = paperLoad();
     let upl = 0;
-    for (const p of P.pos.slice(0, 6)) {
+    for (const p of P.pos) {
       let last = p.entry;
       try { const b = await ADP[p.ex].candles(p.c, '1m', 2); const l = b.slice().sort((a, z) => a.t - z.t).pop(); if (l && l.c > 0) last = l.c; } catch (e) { /* entry price */ }
       const u = paperPnl(p, last);
@@ -3965,7 +4080,7 @@ function pageScript() {
         }
         if (exOn().indexOf(st.xf) < 0) st.xf = 'all';
         if (exOn().indexOf(st.btCfg.ex) < 0) st.btCfg.ex = exOn()[0] || 'gate';
-        if (!st.keys) { st.acct = null; st.pos = []; st.acctErr = ''; }
+        if (!realKey()) { st.acct = null; st.pos = []; st.acctErr = ''; }
         renderMode(); renderStrat(); renderExBar(); renderExWarn(); renderAcct(); renderList(); renderPulse(); renderHeat();
         if (st.sheet === 'settings') renderSettings(true);
         wsEnsure();
@@ -4005,7 +4120,7 @@ function pageScript() {
         break;
       case 'orderStep': if (st.ord && st.ord.pid === m.pid) { st.ord.steps = m.steps; renderOrder(); } break;
       case 'orderDone': if (st.ord && st.ord.pid === m.pid) { st.ord.steps = m.steps; st.ord.done = m; renderOrder(); } break;
-      case 'keys': st.keyMsg = m; if (st.sheet === 'settings') renderKeyMsg(); break;
+      case 'keys': st.keyMsg = m; if (st.web) { st.exMsg.gate = m; renderExMsg('gate'); } else if (st.sheet === 'settings') renderKeyMsg(); break;
       case 'btProgress': st.btBusy = true; st.btProg = m; if (st.sheet === 'bt') renderBtOut(); break;
       case 'bt': st.btBusy = false; st.btProg = null; st.bt = m; if (st.sheet === 'bt') renderBtOut(); break;
       case 'paper': st.paper = m; renderAcct(); if (st.sheet === 'paper') renderPaper(); break;
@@ -4477,7 +4592,7 @@ function pageScript() {
     openModal('<h3>Start real auto trading?</h3><p class="fine">The app will open ' + (realExP() === 'gate' && st.test ? 'testnet' : 'REAL') + ' positions on ' + XN[realExP()] + ' by itself after each scan: up to ' + esc(st.S.autoMax) + ' at once, ' + esc(st.S.autoMargin) + ' USDT margin each at ' + esc(st.S.autoLev) + 'x, using the ' + esc(st.S.autoTf) + ' timeframe. Each trade has a stop-loss' + (st.S.autoRest ? ' (set after the limit fills, so keep the app open while orders wait)' : '') + ', but stops can slip and you can lose money, up to the daily loss limit of ' + esc(st.S.autoStopPct) + '% of equity. It stops when you close the app. Not financial advice. Try it on Testnet first.</p><input id="al_word" placeholder="Type AUTO to confirm" autocomplete="off" autocapitalize="characters"><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="autoliveconfirm">Start</button></div>', 'msg');
   }
   function openSettings(sec) {
-    st.keyMsg = null; closeSheet(); openSheet('settings'); renderSettings(false); $('#sheet').scrollTop = 0;
+    st.keyMsg = null; st.exMsg = {}; closeSheet(); openSheet('settings'); renderSettings(false); $('#sheet').scrollTop = 0;
     if (sec === 'auto') { const h = $('#fg_auto'); if (h) h.scrollIntoView({ block: 'start' }); }
   }
   function busyFor(ms) {
@@ -4913,6 +5028,7 @@ function pageScript() {
   ];
   function field(f) {
     const k = f[0], v = st.S[k], type = f[3] || 'num', lim = st.L[k] || [];
+    if (/^ex(Gate|Binance|Bitget)$/.test(k)) f = [k, f[1], st.web ? 'Analysis only' : 'Analysis + trading with your ' + f[1] + ' key', type];
     if (type.indexOf('sel:') === 0) return '<div class="fld"><label for="f_' + k + '">' + esc(f[1]) + '</label><select id="f_' + k + '" data-k="' + k + '">' + type.slice(4).split(',').map(o => { const p = o.split('='); return '<option value="' + p[0] + '"' + (String(v) === p[0] ? ' selected' : '') + '>' + esc(p[1]) + '</option>'; }).join('') + '</select>' + (f[2] ? '<p class="help">' + esc(f[2]) + '</p>' : '') + '</div>';
     if (type === 'bool') return '<div class="fld"><label for="f_' + k + '">' + esc(f[1]) + '</label><span class="sw"><input type="checkbox" id="f_' + k + '" data-k="' + k + '"' + (v ? ' checked' : '') + '><i></i></span>' + (f[2] ? '<small>' + esc(f[2]) + '</small>' : '') + '</div>';
     if (type === 'text') return '<div class="fld wide"><label for="f_' + k + '">' + esc(f[1]) + '</label><input type="text" id="f_' + k + '" data-k="' + k + '" value="' + esc(v) + '" autocapitalize="characters" autocomplete="off" spellcheck="false">' + (f[2] ? '<small>' + esc(f[2]) + '</small>' : '') + '</div>';
@@ -4921,6 +5037,8 @@ function pageScript() {
   function renderSettings(refresh) {
     if (refresh && document.activeElement && document.activeElement.tagName === 'INPUT') return;
     const el = $('#sheet');
+    // Redrawn while open (a key was tested, for example): keep what was changed but not saved yet, and the opened key boxes.
+    const kept = collectSettings(), openK = EXO.filter(x => { const b = $('#xk_key_' + x); return b && b.closest('details').open; });
     el.innerHTML = '<div class="sh-head"><div><div class="sh-title">Settings</div><div class="sh-sub">Gate Radar · saved on this iPhone</div></div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div>' +
       '<div class="form">' + (st.web ? '<h4>Trading</h4><div class="keybox"><p class="help">The Safari version never sends real orders. Practice with Paper trading (switch below), or place the order in the exchange app using the entry, stop-loss and take-profit shown. For one-tap Gate orders use the Scriptable version.</p></div>' : '<h4>Gate API key · ' + (st.test ? 'testnet' : 'live') + '</h4><div class="keybox">' +
       '<div class="stat">' + (st.keys ? '<span class="up">●</span> Connected · key ' + esc(st.hint) : '<span class="dn">●</span> Not connected') + '</div>' +
@@ -4933,6 +5051,9 @@ function pageScript() {
       FIELDS.map(g => '<h4' + (/^Auto trading/.test(g[0]) ? ' id="fg_auto"' : '') + '>' + g[0] + '</h4>' + g[1].map(field).join('')).join('') +
       '<button class="go" data-act="savesettings" style="background:var(--acc)">Save settings</button>' +
       (st.web ? '<p class="help">Gate Radar ' + esc(st.v) + ' · Safari version. Settings are saved in this browser. It scans only while the app is open on screen (the screen stays awake) and alerts appear inside the app with a beep.</p></div>' : '<p class="help">Gate Radar ' + esc(st.v) + ' scans only while it is open on screen. The Home Screen widget refreshes when iOS allows (often every 15–30 minutes).</p></div>');
+    document.querySelectorAll('[data-k]').forEach(i => { const v = kept[i.dataset.k]; if (v === undefined) return; if (i.type === 'checkbox') i.checked = v; else i.value = v; });
+    openK.forEach(x => { const b = $('#xk_key_' + x); if (b) b.closest('details').open = true; });
+    EXO.forEach(x => { if ($('#xk_msg_' + x)) renderExMsg(x); });
     renderKeyMsg();
   }
 
@@ -5071,7 +5192,8 @@ function pageScript() {
     else if (act === 'setmode') {
       const toPaper = t.dataset.pm === 'paper';
       if (toPaper === !!st.S.paper) return;
-      if (!toPaper && !st.web) openModal('<h3>Switch to real trading?</h3><p class="fine">Trades you confirm will use ' + (st.test ? 'your Gate <b>testnet</b> account' : '<b>real money</b> in your Gate futures account') + '. Paper auto trading stops; open paper positions keep running in the background. Real auto trading stays off until you start it.</p><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="modereal" style="background:var(--warn);color:#1C1305">Switch to real</button></div>', 'msg');
+      const rx = realExP(), tn = rx === 'gate' && st.test, live = TEX.filter(x => x !== rx && x !== 'gate' && keyFor(x)).map(x => XN[x]);
+      if (!toPaper && !st.web) openModal('<h3>Switch to real trading?</h3><p class="fine">Trades you confirm will use ' + (tn ? 'your Gate <b>testnet</b> account' + (live.length ? '; orders on ' + live.join(' and ') + ' coins use <b>real money</b>' : '') : '<b>real money</b> in your ' + XN[rx] + ' futures account') + '. Paper auto trading stops; open paper positions keep running in the background. Real auto trading stays off until you start it.</p><div class="btns"><button class="go ghost" data-act="mclose">Cancel</button><button class="go" data-act="modereal" style="background:var(--warn);color:#1C1305">Switch to real</button></div>', 'msg');
       else { st.S.paper = toPaper; renderAcct(); send({ a: 'tmode', paper: toPaper }); }
     }
     else if (act === 'modereal') { closeModal(); st.S.paper = false; st.S.autoOn = false; renderAcct(); send({ a: 'tmode', paper: false }); }
@@ -5079,14 +5201,14 @@ function pageScript() {
       if (st.autoBusy) return;
       if (st.S.paper) { busyFor(15000); send({ a: 'auto', on: !st.S.autoOn }); }
       else if (st.web) toast('Real trading runs in the Scriptable app on your iPhone. Switch to Paper to practise here.', 'error');
-      else if (!st.keys) openSettings();
+      else if (!realKey()) openSettings();
       else if (st.autoLive) { busyFor(15000); send({ a: 'autolive', on: false }); }
       else armModal();
     }
     else if (act === 'autocfg') openSettings('auto');
     else if (act === 'pulseresume') send({ a: 'pulseResume' });
     else if (act === 'realex') { const x = t.dataset.ex; if (t.closest('#modal')) { st.ord = null; closeModal(); closeSheet(); } if (x && x !== realExP()) { st.S.realEx = x; st.acct = null; st.pos = []; st.acctErr = ''; st.eq = []; renderAcct(); send({ a: 'realex', ex: x }); } }
-    else if (act === 'settings') { st.keyMsg = null; closeSheet(); openSheet('settings'); renderSettings(false); $('#sheet').scrollTop = 0; }
+    else if (act === 'settings') { st.keyMsg = null; st.exMsg = {}; closeSheet(); openSheet('settings'); renderSettings(false); $('#sheet').scrollTop = 0; }
     else if (act === 'bt') { closeSheet(); openSheet('bt'); renderBt(); $('#sheet').scrollTop = 0; }
     else if (act === 'btrun') { st.btBusy = true; st.bt = null; st.btProg = null; renderBtOut(); send({ a: 'backtest', ex: st.btCfg.ex, days: st.btCfg.days, coins: st.btCfg.coins, minScore: st.btCfg.min }); }
     else if (act === 'sclose') closeSheet();
@@ -5294,7 +5416,7 @@ async function main() {
   ST.vpNext = Date.now() + 1500;
   await bridgeLoop(presented);
   const t0 = Date.now();
-  while ((ST.orderBusy || ST.closeBusy) && Date.now() - t0 < 120e3) await sleep(250);
+  while ((ST.orderBusy || ST.closeBusy || ST.autoBusy) && Date.now() - t0 < 120e3) await sleep(250);
   Script.complete();
 }
 
