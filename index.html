@@ -136,7 +136,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.8.2';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -5401,7 +5401,8 @@ async function main() {
   ST.S = loadSettings();
   ST.paper = paperLoad();
   if (config.runsInWidget) { await runWidget(); return; }
-  await syncTime();
+  // A slow answer from Gate's clock must not keep the screen empty: open anyway, the correction applies as soon as it arrives.
+  await Promise.race([syncTime(), sleep(2500)]);
   const wv = new WebView();
   ST.wv = wv;
   post(initMsg());
