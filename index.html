@@ -138,7 +138,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.11.0';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -1402,7 +1402,10 @@ async function prepExchange(ex, S) {
 }
 function pruneCandles(S) {
   const cut = Date.now() - 30 * 60e3, on = enabledEx(S);
-  for (const k of Object.keys(ST.candles)) if (on.indexOf(k.split(':')[0]) < 0 || !(ST.candles[k].used >= cut)) delete ST.candles[k];
+  for (const k of Object.keys(ST.candles)) {
+    if (ST.focus && k.indexOf(ST.focus + '|') === 0) continue; // its chart is open right now
+    if (on.indexOf(k.split(':')[0]) < 0 || !(ST.candles[k].used >= cut)) delete ST.candles[k];
+  }
 }
 // Open interest per contract, one sample per minute, to see whether money comes in or leaves (Gate and Bitget send it with the prices).
 function oiNote(id, t, nowS) {
@@ -1675,16 +1678,39 @@ async function refreshAccount() {
     ST.nextAcctAt = acctTarget() === 'gate' ? Date.now() + wait : 0;
   }
 }
-function detailMsg(c, tf) {
+// The chart of one coin: its last n finished candles, the candle that is still forming (from the finished 1m candles inside it; the page adds
+// the live price), and `next`: the time from which newer candles exist.
+function detailMsg(c, tf, n) {
   tf = TFS.indexOf(tf) >= 0 ? tf : '5m';
-  const k = splitId(c) ? ST.candles[c + '|' + tf] : null;
-  if (!k) return { t: 'detail', c, tf, bars: [], e9: [], e21: [] };
-  const cols = toCols(k.bars), e9 = ema(cols.c, 9), e21 = ema(cols.c, 21);
-  const s = Math.max(0, k.bars.length - 60);
-  return {
-    t: 'detail', c, tf, bars: k.bars.slice(s).map(b => [b.t, b.o, b.h, b.l, b.c]),
-    e9: e9.slice(s).map(v => (isFinite(v) ? v : null)), e21: e21.slice(s).map(v => (isFinite(v) ? v : null))
-  };
+  const p = splitId(c), k = p ? ST.candles[c + '|' + tf] : null, k1 = p ? ST.candles[c + '|1m'] : null, sp = p && specOf(p.ex, p.c), off = ST.offsetSec || 0;
+  const m = { t: 'detail', c, tf, sec: TF_SEC[tf], off, bars: [], e9: [], e21: [], part: null, px: 0, at: 0, next: 0 };
+  if (sp) m.mt = { m: num(sp.quanto_multiplier, 1), a: 0, v: 0 }; // contract size: a coin outside the scan has not sent it yet
+  if (!k || !k.bars.length) return m;
+  const cols = toCols(k.bars), e9 = ema(cols.c, 9), e21 = ema(cols.c, 21), fin = v => (isFinite(v) ? v : null);
+  const s = Math.max(0, k.bars.length - Math.max(30, Math.min(BARS, Math.round(num(n)) || 60))), from = k.lastT + m.sec;
+  m.bars = k.bars.slice(s).map(b => [b.t, b.o, b.h, b.l, b.c]);
+  m.e9 = e9.slice(s).map(fin); m.e21 = e21.slice(s).map(fin);
+  const cur = tf !== '1m' && k1 ? aggregateBars(k1.bars.filter(b => b.t >= from && b.t < from + m.sec), m.sec)[0] : null;
+  if (cur) m.part = [cur.t, cur.o, cur.h, cur.l, cur.c];
+  if (k1 && k1.bars.length) m.px = k1.bars[k1.bars.length - 1].c; // the last price in the candles, and when that was
+  m.at = (k1 && k1.bars.length ? k1.lastT + 60 : from) * 1000 - off * 1000;
+  m.next = m.at + 64000;
+  return m;
+}
+// Coins of the scan have their candles in memory. An open trade can be on a coin that is not in the scan (any more), or the scan can be slower
+// than the candles: then they are loaded here.
+async function chartSend(id, tf, n) {
+  const p = splitId(id);
+  ST.chartReq = { id, tf, n };
+  post(detailMsg(id, tf, n));
+  if (!p || (candleFresh(id, tf) && candleFresh(id, '1m')) || ST.chartBusy === id) return;
+  if (ST.scanning && ST.last && ST.last.results.some(r => r.id === id)) return; // the scan brings them in a moment
+  ST.chartBusy = id;
+  let err = '';
+  try { await loadCoin(p.ex, p.c); } catch (e) { err = errMsg(e); console.log('chart ' + id + ': ' + err); }
+  if (ST.chartBusy === id) ST.chartBusy = '';
+  const q = ST.chartReq; // the timeframe can have changed while this was loading
+  if (q.id === id) post(Object.assign(detailMsg(id, q.tf, q.n), err ? { err } : null));
 }
 // ---------------------------------------------------------------- paper trading (virtual account, all exchanges)
 const PAPER_SLIP = 0.0002;
@@ -2613,7 +2639,7 @@ function enrichPos(ex, rows) {
     let bk = B[xKey(ex, p.c)];
     if (bk && (bk.d !== d || !!bk.test !== test || !(entry > 0) || Math.abs(bk.entry / entry - 1) > 0.03)) bk = null;
     const r1 = reg && reg.risk1 > 0 ? reg.risk1 : bk && bk.sl0 > 0 ? Math.abs(bk.entry - bk.sl0) : sl > 0 && (d > 0 ? sl < entry : sl > entry) ? Math.abs(entry - sl) : 0;
-    p.d = d; p.units = units;
+    p.d = d; p.units = units; p.tick = sp.order_price_round || '';
     p.i = {
       R: r1 > 0 && entry > 0 && mark > 0 ? (mark - entry) * d / r1 : null,
       at: (reg && reg.at) || (bk && bk.at) || num(p.at) || 0,
@@ -3341,7 +3367,7 @@ async function handleAction(a) {
   switch (a && a.a) {
     case 'ready': ST.uiReady = true; post(initMsg()); post(paperMsg()); post(pulseMsg()); post(portMsg()); ST.nextPortAt = 0; { const m = scanMsg(); if (m) { post(m); post(streamMsg(ST.last)); } } post({ t: 'next', at: ST.nextScanAt }); ST.nextAcctAt = 0; break;
     case 'scan': if (!ST.scanning) ST.nextScanAt = 0; break;
-    case 'detail': post(detailMsg(String(a.c), String(a.tf))); break;
+    case 'detail': await chartSend(String(a.c), String(a.tf), num(a.n)); break;
     case 'preview':
       try { await doPreview(String(a.c), String(a.rid || ''), a.setup === 'sweep' ? 'sweep' : 'trend'); }
       catch (e) { post({ t: 'preview', error: errMsg(e), c: a.c, rid: String(a.rid || '') }); }
@@ -4096,6 +4122,21 @@ body.m-real.running .automsg b{color:var(--lamp)}
 .pos .s{color:var(--mut);font-size:12.5px}
 .pos{border-top:1px solid var(--line);margin-top:10px;padding-top:10px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center}
 .btn-s{min-height:36px;padding:0 13px;border-radius:11px;background:var(--card2);border:1px solid var(--line);font-weight:600;font-size:14px;flex:none;white-space:nowrap}
+/* an open trade opens its chart: the coin name is the button, the whole row reacts to a tap */
+[data-pos]{cursor:pointer}
+.prow[data-pos]:active:not(:has(.btn-s:active)){background:var(--card2)}
+.cb{display:inline-flex;align-items:center;gap:6px;padding:0}
+.cb svg{width:17px;height:17px;flex:none;color:var(--acc)}
+.pos:not(.prow) .cb{vertical-align:middle}
+.pos:not(.prow) .cb .sym{font:inherit}
+/* the trade on the coin page */
+.sh-head .pnl{display:block;padding-top:2px;text-align:right;font:600 23px/1 var(--num);white-space:nowrap}
+.sh-head .pnl small{display:block;font-size:13px;color:var(--mut);margin-top:4px;font-weight:600}
+.sh-head .wt{padding-top:8px;font-size:13px;color:var(--lamp);font-weight:600;white-space:nowrap}
+.cbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.xt+.cbar{margin-top:8px}
+.fig.tr{height:clamp(240px,40vh,340px)}
+.trb{margin:10px 0 12px;border-radius:16px}
 /* signal list: one panel, rows split by hairlines */
 .bar{display:flex;align-items:center;gap:10px;margin:0 0 8px}
 .seg{display:inline-flex;background:var(--card);border:1px solid var(--line);border-radius:13px;padding:3px}
@@ -4328,7 +4369,7 @@ function pageScript() {
   const st = {
     S: {}, L: {}, res: [], at: 0, next: 0, stats: null, scanning: true, prog: null, f: 'all', xf: 'all', weak: false,
     keys: false, hint: '', test: false, acct: null, acctErr: '', pos: [], mode: null, acctLoaded: false,
-    detail: null, tf: '5m', chart: null, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
+    detail: null, tf: '5m', chart: null, tk: '', tr: null, back: null, askAt: 0, paperAt: 0, acctAt: 0, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
     strat: 'trend', first: true, of: {}, book: {}, cst: {}, flowBy: {}, meta: {}, flowOn: true,
     autoLive: false, autoLiveMsg: '', pulse: null, paper: null, port: null, risk: null, heatW: 0, exKeys: {}, exMsg: {}, remember: false,
     bt: null, btProg: null, btBusy: false, btCfg: { ex: 'gate', days: 7, coins: 10, min: 60 }
@@ -4471,7 +4512,7 @@ function pageScript() {
     const id = ex + ':' + c, meta = st.meta[id], b = WS.buf[id] || (WS.buf[id] = []);
     if (!(t > 0)) t = Date.now();
     if (snap && b.length && t <= b[b.length - 1].t) return;
-    b.push({ t, px, q: sz * (meta ? meta.m : 1) * px });
+    b.push({ t, px, q: meta ? sz * meta.m * px : 0 }); // contract size not known yet: the price counts, the amount does not
   }
   function trimBufs() {
     const cut = Date.now() - 300000;
@@ -4522,7 +4563,7 @@ function pageScript() {
   function updateOfLines() {
     document.querySelectorAll('[data-of]').forEach(el => { el.innerHTML = ofLine(el.dataset.of); });
     // Prices on the cards follow the trade stream between scans.
-    document.querySelectorAll('[data-px]').forEach(el => { const o = st.of[el.dataset.px]; if (o && o.px > 0) { const t = pxLike(o.px, el.dataset.f); if (el.textContent !== t) el.textContent = t; } });
+    document.querySelectorAll('[data-px]').forEach(el => { const o = st.of[el.dataset.px]; if (o && o.px > 0) { const t = pxLike(o.px, el.dataset.pf); if (el.textContent !== t) el.textContent = t; } });
   }
   // A live price with as many decimals as the scanned one.
   function pxLike(v, like) { const i = String(like).indexOf('.'); return v.toFixed(i < 0 ? 0 : String(like).length - i - 1); }
@@ -4567,12 +4608,13 @@ function pageScript() {
         break;
       case 'account':
         if (m.ex && m.ex !== realExP()) break;
-        st.acctLoaded = true;
+        st.acctLoaded = true; st.acctAt = Date.now();
         if (m.none) { st.acct = null; st.pos = []; st.acctErr = ''; st.risk = null; }
         else { st.acct = m.acct || null; st.mode = m.mode || null; st.pos = m.positions || []; st.acctErr = m.error || ''; if (m.eq) st.eq = m.eq; st.restN = m.restN || 0; st.risk = m.risk || null; }
-        renderAcct();
+        renderAcct(); tradeTick();
         break;
       case 'detail':
+        if (m.mt && !st.meta[m.c]) st.meta[m.c] = m.mt;
         if (st.sheet === 'detail' && st.detail === m.c && st.tf === m.tf) { st.chart = m; drawChart(); }
         break;
       case 'preview':
@@ -4586,7 +4628,7 @@ function pageScript() {
       case 'keys': st.keyMsg = m; if (st.web) { st.exMsg.gate = m; renderExMsg('gate'); } else if (st.sheet === 'settings') renderKeyMsg(); break;
       case 'btProgress': st.btBusy = true; st.btProg = m; if (st.sheet === 'bt') renderBtOut(); break;
       case 'bt': st.btBusy = false; st.btProg = null; st.bt = m; if (st.sheet === 'bt') renderBtOut(); break;
-      case 'paper': st.paper = m; renderAcct(); if (st.sheet === 'paper') renderPaper(); break;
+      case 'paper': st.paper = m; st.paperAt = Date.now(); renderAcct(); if (st.sheet === 'paper') renderPaper(); tradeTick(); break;
       case 'autolive': st.autoLive = !!m.on; st.autoLiveMsg = m.msg || ''; if (m.base != null) st.autoBase = m.base; doneBusy(); renderAcct(); const ae = $('#al_msg'); if (ae) ae.textContent = st.autoLiveMsg; if (m.err) toast(m.msg, 'error'); if (st.sheet === 'settings') renderSettings(); break;
       case 'exkey': st.exMsg[m.ex] = m; renderExMsg(m.ex); break;
       case 'pulse': st.pulse = m; renderPulse(); break;
@@ -4791,26 +4833,33 @@ function pageScript() {
     const f = v => Math.max(0, Math.min(100, (v - sl) / (tp - sl) * 100)).toFixed(1);
     return '<div class="rng" aria-hidden="true">' + (en > 0 ? '<i class="en" style="left:' + f(en) + '%"></i>' : '') + '<i class="now" style="left:' + f(now) + '%"></i></div>';
   }
-  function posHead(L, b, ex, lev, right) {
-    return '<div class="ph"><span class="dir ' + (L ? 'long' : 'short') + '">' + (L ? 'Long' : 'Short') + '</span><b class="sym">' + esc(b) + '</b>' + (ex ? '<span class="xb">' + esc(ex) + '</span>' : '') + '<span class="lev">' + esc(lev) + '</span>' + right + '</div>';
+  // ref = 'paper:<coin id>' or 'real:<coin id>': a tap opens this trade on the chart.
+  const CHART_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v4M8 16v5M16 3v3M16 13v5"/><rect x="5" y="7" width="6" height="9" rx="1"/><rect x="13" y="6" width="6" height="7" rx="1"/></svg>';
+  const coinBtn = (b, ref) => '<button class="cb" data-pos="' + esc(ref) + '" aria-label="Open the ' + esc(b) + ' chart"><b class="sym">' + esc(b) + '</b>' + CHART_ICO + '</button>';
+  const posId = p => p.id || 'gate:' + p.c;
+  function posHead(L, b, ex, lev, right, ref) {
+    return '<div class="ph"><span class="dir ' + (L ? 'long' : 'short') + '">' + (L ? 'Long' : 'Short') + '</span>' + coinBtn(b, ref) + (ex ? '<span class="xb">' + esc(ex) + '</span>' : '') + '<span class="lev">' + esc(lev) + '</span>' + right + '</div>';
   }
   const pnlBox = (v, sub) => '<b class="pnl ' + cls(v) + '">' + sgnU(v) + '<small>' + sub + '</small></b>';
+  // What an open trade shows below its name, in the list and under its chart: prices and chips (Body), what happens next and the button (Foot).
+  const paperBody = x => rangeBar(x.sl, x.entry, x.last, x.tp) +
+    '<div class="pl"><span>SL <b>' + esc(priceTxt(x.sl, x.tick)) + '</b></span><span>Entry <b>' + esc(priceTxt(x.entry, x.tick)) + '</b></span><span>Now <b>' + esc(priceTxt(x.last, x.tick)) + '</b></span><span>TP <b>' + esc(priceTxt(x.tp, x.tick)) + '</b></span></div>' + posChips(x.i);
+  const paperFoot = x => '<div class="pf"><span class="s">' + (x.partial ? 'Paper · partial profit taken, stop at break-even' : x.beOn ? 'Paper · stop moved to protect profit' : 'Paper · stop-loss and take-profit watched') + stopTxt(x.i) + '</span><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div>';
+  const ordBody = o => '<div class="pl" style="margin-top:12px"><span>Limit <b>' + esc(priceTxt(o.limit, o.tick)) + '</b></span><span>SL <b>' + esc(priceTxt(o.sl, o.tick)) + '</b></span><span>TP <b>' + esc(priceTxt(o.tp, o.tick)) + '</b></span><span>Margin <b>' + fmt(o.margin, 1) + '</b></span></div>';
+  const ordFoot = o => '<div class="pf"><span class="s">Cancels at ' + hm(o.expireAt) + ' if not filled</span><button class="btn-s" data-act="paperCancel" data-id="' + esc(o.id) + '">Cancel</button></div>';
+  const realBody = p => (p.sl.length && p.tp.length ? rangeBar(p.sl[0], p.entry, p.mark, p.tp[0]) : '') +
+    '<div class="pl"' + (p.sl.length && p.tp.length ? '' : ' style="margin-top:12px"') + '><span>SL <b' + (p.sl.length ? '' : ' class="dn"') + '>' + (p.sl.length ? esc(p.sl.join('/')) : 'none') + '</b></span><span>Entry <b>' + esc(p.entry) + '</b></span><span>Mark <b>' + esc(p.mark) + '</b></span><span>TP <b>' + (p.tp.length ? esc(p.tp.join('/')) : '–') + '</b></span></div>' + posChips(p.i);
+  const realFoot = p => '<div class="pf"><span class="s">' + (p.slKnown === false ? 'Stop-loss could not be checked' : p.sl.length ? 'Stop-loss is set on ' + XN[realExP()] + stopTxt(p.i) : '<span class="dn">No stop-loss on ' + XN[realExP()] + '</span>') + '</span><button class="btn-s" data-act="askclose" data-c="' + esc(p.c) + '" data-ex="' + realExP() + '">Close</button></div>';
+  const realSize = p => (p.sizeS || Math.abs(p.size)) + ' ' + (p.unit || 'cont') + ' · ' + p.lev + 'x';
+  const roeOf = (pl, margin) => (margin ? pl / margin * 100 : 0);
   function renderPositions() {
     const el = $('#posbox');
+    const row = (ref, h) => '<div class="pos prow" data-pos="' + esc(ref) + '">' + h + '</div>';
     const paperRows = () => {
       const p = st.paper;
       let h = '';
-      for (const x of p.pos) {
-        const roe = x.margin ? x.upl / x.margin * 100 : 0;
-        h += '<div class="pos prow">' + posHead(x.d > 0, x.b, XN[x.ex], x.lev + 'x', pnlBox(x.upl, pct(roe, 1))) + rangeBar(x.sl, x.entry, x.last, x.tp) +
-          '<div class="pl"><span>SL <b>' + esc(priceTxt(x.sl, x.tick)) + '</b></span><span>Entry <b>' + esc(priceTxt(x.entry, x.tick)) + '</b></span><span>Now <b>' + esc(priceTxt(x.last, x.tick)) + '</b></span><span>TP <b>' + esc(priceTxt(x.tp, x.tick)) + '</b></span></div>' +
-          posChips(x.i) + '<div class="pf"><span class="s">' + (x.partial ? 'Paper · partial profit taken, stop at break-even' : x.beOn ? 'Paper · stop moved to protect profit' : 'Paper · stop-loss and take-profit watched') + stopTxt(x.i) + '</span><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div></div>';
-      }
-      for (const o of (p.ord || [])) {
-        h += '<div class="pos prow">' + posHead(o.d > 0, o.b, XN[o.ex], o.lev + 'x', '<span class="wt">Limit waiting</span>') +
-          '<div class="pl" style="margin-top:12px"><span>Limit <b>' + esc(priceTxt(o.limit, o.tick)) + '</b></span><span>SL <b>' + esc(priceTxt(o.sl, o.tick)) + '</b></span><span>TP <b>' + esc(priceTxt(o.tp, o.tick)) + '</b></span><span>Margin <b>' + fmt(o.margin, 1) + '</b></span></div>' +
-          '<div class="pf"><span class="s">Cancels at ' + hm(o.expireAt) + ' if not filled</span><button class="btn-s" data-act="paperCancel" data-id="' + esc(o.id) + '">Cancel</button></div></div>';
-      }
+      for (const x of p.pos) h += row('paper:' + x.id, posHead(x.d > 0, x.b, XN[x.ex], x.lev + 'x', pnlBox(x.upl, pct(roeOf(x.upl, x.margin), 1)), 'paper:' + x.id) + paperBody(x) + paperFoot(x));
+      for (const o of (p.ord || [])) h += row('paper:' + o.id, posHead(o.d > 0, o.b, XN[o.ex], o.lev + 'x', '<span class="wt">Limit waiting</span>', 'paper:' + o.id) + ordBody(o) + ordFoot(o));
       return h;
     };
     if (st.S.paper) {
@@ -4824,15 +4873,8 @@ function pageScript() {
     }
     let h = '';
     if (!st.web && realKey() && st.acct && st.pos.length) {
-      let rows = '';
-      for (const p of st.pos) {
-        const L = p.size > 0, roe = p.margin ? p.upnl / p.margin * 100 : 0, pid = p.id || 'gate:' + p.c;
-        rows += '<div class="pos prow">' + posHead(L, sym(p.c), realExP() === 'gate' ? '' : XN[realExP()], (p.sizeS || Math.abs(p.size)) + ' ' + (p.unit || 'cont') + ' · ' + p.lev + 'x', pnlBox(p.upnl, pct(roe, 1))) +
-          (p.sl.length && p.tp.length ? rangeBar(p.sl[0], p.entry, p.mark, p.tp[0]) : '') +
-          '<div class="pl"' + (p.sl.length && p.tp.length ? '' : ' style="margin-top:12px"') + '><span>SL <b' + (p.sl.length ? '' : ' class="dn"') + '>' + (p.sl.length ? esc(p.sl.join('/')) : 'none') + '</b></span><span>Entry <b>' + esc(p.entry) + '</b></span><span>Mark <b>' + esc(p.mark) + '</b></span><span>TP <b>' + (p.tp.length ? esc(p.tp.join('/')) : '–') + '</b></span></div>' +
-          posChips(p.i) + '<div class="of" data-of="' + esc(pid) + '">' + ofLine(pid) + '</div>' +
-          '<div class="pf"><span class="s">' + (p.slKnown === false ? 'Stop-loss could not be checked' : p.sl.length ? 'Stop-loss is set on ' + XN[realExP()] + stopTxt(p.i) : '<span class="dn">No stop-loss on ' + XN[realExP()] + '</span>') + '</span><button class="btn-s" data-act="askclose" data-c="' + esc(p.c) + '" data-ex="' + realExP() + '">Close</button></div></div>';
-      }
+      const rows = st.pos.map(p => row('real:' + posId(p), posHead(p.size > 0, sym(p.c), realExP() === 'gate' ? '' : XN[realExP()], realSize(p), pnlBox(p.upnl, pct(roeOf(p.upnl, p.margin), 1)), 'real:' + posId(p)) +
+        realBody(p) + '<div class="of" data-of="' + esc(posId(p)) + '">' + ofLine(posId(p)) + '</div>' + realFoot(p))).join('');
       h = '<div class="sech"><h2>Open positions<span>' + st.pos.length + '</span></h2></div><div class="plist">' + rows + '</div>';
     }
     const pp = st.paper && st.paper.pos.length;
@@ -4840,8 +4882,8 @@ function pageScript() {
     el.innerHTML = h;
   }
   // ---- v1.8: position details, risk meter, portfolio, market map, mini charts
-  const ago = t => {
-    const m = Math.max(0, Math.floor((Date.now() - t) / 60000));
+  const ago = (t, to) => {
+    const m = Math.max(0, Math.floor(((to || Date.now()) - t) / 60000));
     return m < 1 ? '<1 min' : m < 60 ? m + ' min' : m < 1440 ? Math.floor(m / 60) + ' h ' + ('0' + (m % 60)).slice(-2) + ' min' : Math.floor(m / 1440) + ' d ' + Math.floor(m % 1440 / 60) + ' h';
   };
   const sg1 = v => { const a = Math.abs(v).toFixed(1); return (+a === 0 ? '' : v > 0 ? '+' : v < 0 ? '−' : '') + a; };
@@ -5122,7 +5164,7 @@ function pageScript() {
     if (r.oi) b.push('OI ' + r.oi.m + 'm ' + pct(r.oi.v, 1));
     return b.length ? '<div class="cl">' + b.join(' · ') + '</div>' : '';
   }
-  const pxTag = r => '<span class="px" data-px="' + esc(r.id) + '" data-f="' + esc(r.priceS) + '">' + esc(r.priceS) + '</span>';
+  const pxTag = r => '<span class="px" data-px="' + esc(r.id) + '" data-pf="' + esc(r.priceS) + '">' + esc(r.priceS) + '</span>';
   function card(r, grouped) {
     const L = r.d > 0, cls = L ? 'long' : 'short';
     return '<article class="card ' + cls + '" data-card="' + esc(r.id) + '">' +
@@ -5181,24 +5223,82 @@ function pageScript() {
   function openSheet(kind) { st.sheet = kind; $('#sheet').hidden = false; document.body.classList.add('lock'); }
   function closeSheet() {
     const was = st.sheet === 'detail';
-    st.sheet = null; st.detail = null; $('#sheet').hidden = true; $('#sheet').innerHTML = ''; document.body.classList.remove('lock');
+    st.sheet = null; st.detail = null; st.tk = ''; st.tr = null; st.back = null; $('#sheet').hidden = true; $('#sheet').innerHTML = ''; document.body.classList.remove('lock');
     if (was) { send({ a: 'focus', c: null }); wsEnsure(); }
   }
-  function openDetail(id) {
-    st.detail = id; st.chart = null; st.tf = st.strat === 'sweep' ? '1m' : '5m';
+  // tk: '' = the coin's signal, 'paper' or 'real' = the user's own trade on that coin, on the same chart.
+  function openDetail(id, tk) {
+    st.detail = id; st.chart = null; st.tk = tk || ''; st.tr = null; st.back = null;
+    st.tf = st.tk ? tradeTf(trade()) : st.strat === 'sweep' ? '1m' : '5m';
     openSheet('detail'); renderDetail(false);
     $('#sheet').scrollTop = 0;
-    send({ a: 'detail', c: id, tf: st.tf });
+    askChart();
     send({ a: 'focus', c: id });
     wsEnsure();
   }
   function switchDetail(id) {
     if (!id || id === st.detail) return;
-    st.detail = id; st.chart = null;
+    st.detail = id; st.chart = null; st.tk = ''; st.tr = null;
     renderDetail(false);
-    send({ a: 'detail', c: id, tf: st.tf });
+    askChart();
     send({ a: 'focus', c: id });
     wsEnsure();
+  }
+  function openTrade(ref) {
+    const i = ref.indexOf(':'), y = st.sheet === 'paper' ? $('#sheet').scrollTop : null;
+    openDetail(ref.slice(i + 1), ref.slice(0, i));
+    st.back = y; // opened from the Paper sheet: closing goes back there
+  }
+  // Asks for the candles: enough of them to show where the trade was opened.
+  function askChart() {
+    const T = trade(), sec = { '1m': 60, '5m': 300, '15m': 900 }[st.tf];
+    st.askAt = Date.now();
+    send({ a: 'detail', c: st.detail, tf: st.tf, n: Math.max(60, Math.min(120, T && T.at > 0 ? Math.ceil((Date.now() - T.at) / 1000 / sec) + 12 : 0)) });
+  }
+  // The shortest timeframe that still shows the opening of the trade with some candles before it.
+  function tradeTf(T) {
+    const m = T && T.at > 0 ? (Date.now() - T.at) / 60000 : 0;
+    return m < 45 && T && T.x.setup === 'sweep' ? '1m' : m < 225 ? '5m' : '15m';
+  }
+  // Latest price of the open coin: from the trade stream while it runs, otherwise the last one the app sent (at = when that was).
+  function livePx(px, at) {
+    const id = st.detail, X = WX[exOf(id)], b = WS.buf[id], x = b && b[b.length - 1];
+    return x && X && X.state === 'on' && x.t > at - 15000 ? x.px : Number(px);
+  }
+  // A paper trade at that price. Its result follows the price in a straight line, so this is the number the app itself would get.
+  function paperAt(x, px) {
+    if (!(px > 0) || px === x.last) return x;
+    const mv = px - x.entry, r1 = x.risk1 || Math.abs(x.entry - (x.sl0 || x.sl)), t = x.d * (x.sl - x.entry) < 0 ? mv / (x.sl - x.entry) : 0;
+    const i = Object.assign({}, x.i, { R: r1 > 0 ? mv * x.d / r1 : null, prog: x.tp && x.tp !== x.entry ? mv / (x.tp - x.entry) : null, toSl: t > 0 ? t : null });
+    return Object.assign({}, x, { last: px, upl: x.upl + (px - x.last) * (x.d - x.fr) * x.qty, i });
+  }
+  // The user's trade on the open coin, in one form for paper trades, waiting orders and real positions (k = paper, wait, real).
+  // A trade that ends while its chart is open stays on it (k = gone, h = its line in the history).
+  function trade() {
+    const id = st.detail, P = st.paper;
+    if (!st.tk || !id) return null;
+    let T = null;
+    if (st.tk === 'real') {
+      const p = st.pos.find(x => posId(x) === id), nums = a => (a || []).map(Number).filter(v => v > 0);
+      if (p) T = { k: 'real', x: p, b: sym(p.c), d: p.size > 0 ? 1 : -1, lev: realSize(p), tick: p.tick, entry: Number(p.entry), sl: nums(p.sl), tp: nums(p.tp), at: (p.i && p.i.at) || 0, now: st.test && realExP() === 'gate' ? Number(p.mark) : livePx(p.mark, st.acctAt), pl: p.upnl, roe: roeOf(p.upnl, p.margin) };
+      else if (st.tr && st.tr.k === 'real' && (st.acctErr || !st.acct)) return st.tr; // the account could not be read just now
+    } else if (P) {
+      const p = P.pos.find(x => x.id === id), o = p ? null : (P.ord || []).find(x => x.id === id);
+      if (p) {
+        const x = paperAt(p, livePx(p.last, st.paperAt));
+        T = { k: 'paper', x, b: x.b, d: x.d, lev: x.lev + 'x', tick: x.tick, entry: x.entry, sl: [x.sl], tp: [x.tp], at: x.openedAt, now: x.last, pl: x.upl, roe: roeOf(x.upl, x.margin) };
+      } else if (o) T = { k: 'wait', x: o, b: o.b, d: o.d, lev: o.lev + 'x', tick: o.tick, entry: o.limit, sl: [o.sl], tp: [o.tp], at: o.placedAt || 0, now: coinPx(), pl: null };
+    }
+    if (T) return (st.tr = T);
+    const O = st.tr && (st.tr.o || st.tr);
+    if (!O) return null;
+    const h = O.k === 'real' || !P ? null : P.hist.find(x => x.ex + ':' + x.c === id && (O.k === 'paper' ? x.openedAt === O.at : x.openedAt >= O.at));
+    return (st.tr = Object.assign({}, O, { k: 'gone', o: O, h: h || null, now: h ? h.exit : O.now, pl: h ? h.pnl : null, end: h ? h.closedAt : st.tr.end || Date.now() }));
+  }
+  // Price of the coin itself, with or without a trade on it.
+  function coinPx() {
+    const r = st.res.find(x => x.id === st.detail), c = st.chart;
+    return c && c.px > 0 && (!r || c.at > st.at) ? livePx(c.px, c.at) : r ? livePx(r.price, st.at) : livePx(0, 0);
   }
   function view(r) {
     const s = st.strat === 'sweep' ? r.sweep : null;
@@ -5257,58 +5357,140 @@ function pageScript() {
       (twin ? '<button class="link" data-xd="' + esc(twin.id) + '">Trade it on Gate (uses Gate’s own signal) →</button>' : '') +
       '<p class="fine">' + esc(XN[r.ex]) + ' is analysis-only here: real orders work on Gate, Binance and Bitget.' + (twin ? '' : ' This coin is not in the Gate scan.') + '</p>';
   }
-  function renderDetail(keepChart) {
-    const r = st.res.find(x => x.id === st.detail);
-    const el = $('#sheet');
-    if (!r) { el.innerHTML = '<div class="sh-head"><div class="sh-title">' + esc(sym(symOf(st.detail))) + '</div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div><div class="empty">This coin dropped out of the latest scan.</div>'; return; }
-    const v = view(r), L = v.d > 0, cls = L ? 'long' : 'short', P = v.P;
-    const top = el.scrollTop;
-    el.innerHTML =
-      '<div class="sh-head"><div><div class="sh-title">' + esc(nm(r)) + '<small>' + esc(XN[r.ex] || '') + ' USDT perp</small></div>' +
-      '<div class="sh-sub"><span class="dir ' + cls + '">' + esc(v.dir) + '</span>' + qChip(v.q) + (v.sw ? '<span class="tag">SWEEP</span>' : '') +
-      '<span>' + esc(v.grade) + ' · score ' + Number(v.score) + '</span><span class="num">' + esc(r.priceS) + '</span></div></div>' +
-      '<button class="icon" data-act="sclose" aria-label="Close">✕</button></div>' +
-      exTabs(r) +
-      (st.strat === 'sweep' && !v.sw ? '<p class="fine" style="margin:0 0 8px">No active sweep on this coin right now, so this shows the trend setup.</p>' : '') +
-      '<div class="seg">' + ['1m', '5m', '15m'].map(tf => '<button data-tf="' + tf + '" class="' + (st.tf === tf ? 'on' : '') + '">' + tf + '</button>').join('') + '</div>' +
-      '<div class="fig"><svg id="chart" role="img" aria-label="Price chart"></svg><div class="legend"><span><i style="background:var(--c1)"></i>EMA 9</span><span><i style="background:var(--warn)"></i>EMA 21</span></div></div>' +
-      '<div class="planbox"><div><span>Entry (market)</span><b>' + esc(P.entryS) + '</b></div>' +
-      (v.sw ? '<div><span>Swept level</span><b>' + esc(v.levelS) + '</b><em>reward ' + esc(P.rr) + ':1</em></div>' : '<div><span>Reward : risk</span><b>' + esc(P.rr) + ' : 1</b></div>') +
-      '<div><span>Stop-loss</span><b class="dn">' + esc(P.slS) + '</b><em>' + pct((L ? -1 : 1) * P.slPct * 100) + '</em></div>' +
-      '<div><span>Take-profit</span><b class="up">' + esc(P.tpS) + '</b><em>' + pct((L ? 1 : -1) * P.tpPct * 100) + '</em></div></div>' +
-      (!v.sw && P.room ? '<p class="fine" style="margin:0 0 4px">Wide stop, same target: give the trade room and do not close it early or move the stop. Opened from here, the position is made smaller, so the risk in USDT stays the same.</p>' : '') +
-      (v.why.length ? '<ul class="bul">' + v.why.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
-      (v.warn.length ? '<ul class="bul w">' + v.warn.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
-      qualityBox(r, v) +
-      '<section class="ofp" id="ofp"></section>' +
-      '<table class="grid"><thead><tr><th></th><th>15m</th><th>5m</th><th>1m</th></tr></thead><tbody>' + gridRows(r) + '</tbody></table>' +
-      '<div class="facts">' + esc(XN[r.ex] || '') + ' · 24h ' + pct(r.chg) + ' · volume ' + fmtVol(r.vol) + ' USDT · funding ' + (r.fr * 100).toFixed(4) + '%' + (r.fr ? ' (' + (r.fr > 0 ? 'longs' : 'shorts') + ' pay' + (r.fh > 0 ? ', every ' + r.fh + ' h' : '') + ')' : '') + '</div>' +
-      tradeButtons(r, v, cls);
+  // Which trade the user has on the open coin.
+  function ownTrade() {
+    const id = st.detail, P = st.paper, real = !st.S.paper && !st.web && st.pos.some(p => posId(p) === id);
+    return st.tk || (real ? 'real' : P && P.pos.concat(P.ord || []).some(x => x.id === id) ? 'paper' : '');
+  }
+  // Timeframes, and with a trade on this coin the choice between the trade and the coin's signal.
+  function chartBar(r) {
+    const own = r ? ownTrade() : '', b = (k, t) => '<button data-view="' + k + '" class="' + (st.tk === k ? 'on' : '') + '" aria-pressed="' + (st.tk === k) + '">' + t + '</button>';
+    return '<div class="cbar">' + (own ? '<div class="seg" role="group" aria-label="Show on the chart">' + b(own, 'My trade') + b('', 'Signal') + '</div>' : '') +
+      '<div class="seg">' + ['1m', '5m', '15m'].map(tf => '<button data-tf="' + tf + '" class="' + (st.tf === tf ? 'on' : '') + '">' + tf + '</button>').join('') + '</div></div>';
+  }
+  const chartFig = (c, label) => '<div class="fig' + c + '"><svg id="chart" role="img" aria-label="' + esc(label) + '"></svg><div class="legend"><span><i style="background:var(--c1)"></i>EMA 9</span><span><i style="background:var(--warn)"></i>EMA 21</span></div></div>';
+  const tfTable = r => '<table class="grid"><thead><tr><th></th><th>15m</th><th>5m</th><th>1m</th></tr></thead><tbody>' + gridRows(r) + '</tbody></table>' +
+    '<div class="facts">' + esc(XN[r.ex] || '') + ' · 24h ' + pct(r.chg) + ' · volume ' + fmtVol(r.vol) + ' USDT · funding ' + (r.fr * 100).toFixed(4) + '%' + (r.fr ? ' (' + (r.fr > 0 ? 'longs' : 'shorts') + ' pay' + (r.fh > 0 ? ', every ' + r.fh + ' h' : '') + ')' : '') + '</div>';
+  const tradeSig = T => [T.k, T.d, T.at, T.b].join();
+  // The user's own trade: the chart first, then the same details as in the list.
+  function renderTrade(r, T) {
+    const ex = XN[exOf(st.detail)] || '';
+    st.trSig = tradeSig(T);
+    $('#sheet').innerHTML =
+      '<div class="sh-head"><div><div class="sh-title">' + esc(T.b) + '<small>' + esc(ex) + ' USDT perp</small></div>' +
+      '<div class="sh-sub"><span class="dir ' + (T.d > 0 ? 'long' : 'short') + '">' + (T.d > 0 ? 'Long' : 'Short') + '</span><span>' + esc(T.lev) + '</span><span>' + (st.tk === 'paper' ? 'Paper' : st.test && realExP() === 'gate' ? 'Testnet' : 'Real money') + '</span></div></div>' +
+      '<div id="trpl" style="margin-left:auto"></div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div>' +
+      chartBar(r) + chartFig(' tr', 'Price chart with your trade') +
+      '<div class="plist trb"><div class="pos prow"><div id="trbox"></div><div id="trft"></div></div></div>' +
+      (r ? '' : '<p class="fine">' + esc(T.b) + ' is not in the current scan, so it has no signal right now. The chart and the prices are live.</p>') +
+      '<section class="ofp" id="ofp"></section>' + (r ? tfTable(r) : '') +
+      '<button class="link" data-act="web">Open ' + esc(T.b) + ' in ' + esc(ex) + ' ↗</button>';
+    fillTrade(T);
+  }
+  const WHY = { tp: 'Take-profit hit', sl: 'Stop-loss hit', be: 'Stopped at break-even or by the trailing stop', manual: 'Closed by you' };
+  // Only what changed is written again: a button that is replaced while a finger is on it would lose the tap.
+  function fillTrade(T) {
+    const put = (id, h) => { const el = $(id); if (el && el._h !== h) { el._h = h; el.innerHTML = h; } }, h = T.h, x = T.x;
+    put('#trpl', T.k === 'wait' ? '<div class="wt">Limit waiting</div>' : T.pl == null ? '' : pnlBox(T.pl, h ? (h.r > 0 ? '+' : h.r < 0 ? '−' : '') + Math.abs(h.r).toFixed(2) + 'R' : pct(T.roe, 1)));
+    put('#trbox', T.k === 'paper' ? paperBody(x) : T.k === 'wait' ? ordBody(x) : T.k === 'real' ? realBody(x) : !h ? '' :
+      '<div class="pl"><span>Entry <b>' + esc(priceTxt(h.entry, T.tick)) + '</b></span><span>Exit <b>' + esc(priceTxt(h.exit, T.tick)) + '</b></span><span>Closed <b>' + hm(h.closedAt) + '</b></span><span>Time in trade <b>' + ago(h.openedAt, h.closedAt) + '</b></span></div>');
+    put('#trft', T.k === 'paper' ? paperFoot(x) : T.k === 'wait' ? ordFoot(x) : T.k === 'real' ? realFoot(x) :
+      '<div class="pf"><span class="s">' + (h ? '<b>' + (WHY[h.why] || 'Closed') + '.</b> This trade is closed.' : T.o.k === 'wait' ? 'This order was not filled. It is no longer waiting.' : T.o.k === 'real' ? 'This position is closed. The result is in ' + esc(XN[exOf(st.detail)] || '') + '.' : 'This trade is closed.') + '</span>' + (h ? '<button class="btn-s" data-act="paper">History</button>' : '') + '</div>');
+  }
+  // Runs every second and whenever the app sends new numbers.
+  function tradeTick() {
+    if (st.sheet !== 'detail') return;
+    const T = trade(), ch = st.chart, n = ch && ch.bars ? ch.bars.length : 0, now = Date.now();
+    if (T && tradeSig(T) !== st.trSig) { renderDetail(true); return; } // filled, closed or opened again
+    if (T) fillTrade(T);
+    drawChart();
+    if (now - st.askAt > (n ? 15000 : 8000) && (!n || now >= ch.next)) askChart();
+  }
+  function renderDetail(refresh) {
+    const r = st.res.find(x => x.id === st.detail), T = trade();
+    const el = $('#sheet'), top = el.scrollTop;
+    if (!T) st.tk = '';
+    if (T) renderTrade(r, T);
+    else if (!r) { el.innerHTML = '<div class="sh-head"><div class="sh-title">' + esc(sym(symOf(st.detail))) + '</div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div><div class="empty">This coin dropped out of the latest scan.</div>'; return; }
+    else {
+      const v = view(r), L = v.d > 0, cls = L ? 'long' : 'short', P = v.P;
+      el.innerHTML =
+        '<div class="sh-head"><div><div class="sh-title">' + esc(nm(r)) + '<small>' + esc(XN[r.ex] || '') + ' USDT perp</small></div>' +
+        '<div class="sh-sub"><span class="dir ' + cls + '">' + esc(v.dir) + '</span>' + qChip(v.q) + (v.sw ? '<span class="tag">SWEEP</span>' : '') +
+        '<span>' + esc(v.grade) + ' · score ' + Number(v.score) + '</span><span class="num" data-px="' + esc(r.id) + '" data-pf="' + esc(r.priceS) + '">' + esc(pxLike(coinPx(), r.priceS)) + '</span></div></div>' +
+        '<button class="icon" data-act="sclose" aria-label="Close">✕</button></div>' +
+        exTabs(r) +
+        (st.strat === 'sweep' && !v.sw ? '<p class="fine" style="margin:0 0 8px">No active sweep on this coin right now, so this shows the trend setup.</p>' : '') +
+        chartBar(r) + chartFig('', 'Price chart') +
+        '<div class="planbox"><div><span>Entry (market)</span><b>' + esc(P.entryS) + '</b></div>' +
+        (v.sw ? '<div><span>Swept level</span><b>' + esc(v.levelS) + '</b><em>reward ' + esc(P.rr) + ':1</em></div>' : '<div><span>Reward : risk</span><b>' + esc(P.rr) + ' : 1</b></div>') +
+        '<div><span>Stop-loss</span><b class="dn">' + esc(P.slS) + '</b><em>' + pct((L ? -1 : 1) * P.slPct * 100) + '</em></div>' +
+        '<div><span>Take-profit</span><b class="up">' + esc(P.tpS) + '</b><em>' + pct((L ? 1 : -1) * P.tpPct * 100) + '</em></div></div>' +
+        (!v.sw && P.room ? '<p class="fine" style="margin:0 0 4px">Wide stop, same target: give the trade room and do not close it early or move the stop. Opened from here, the position is made smaller, so the risk in USDT stays the same.</p>' : '') +
+        (v.why.length ? '<ul class="bul">' + v.why.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
+        (v.warn.length ? '<ul class="bul w">' + v.warn.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
+        qualityBox(r, v) +
+        '<section class="ofp" id="ofp"></section>' + tfTable(r) +
+        tradeButtons(r, v, cls);
+    }
     el.scrollTop = top;
     drawChart();
     renderOfPanel();
-    if (keepChart) send({ a: 'detail', c: r.id, tf: st.tf });
+    if (refresh) askChart();
+  }
+  // The candle that is still forming: its finished 1m candles, the trades since then and the latest price.
+  function formingBar(ch, px) {
+    const last = ch.bars[ch.bars.length - 1], t = last[0] + ch.sec, b = ch.part ? ch.part.slice() : [t, last[4], last[4], last[4], last[4]];
+    if (Date.now() / 1000 + (ch.off || 0) > t + ch.sec + 10) return ch.part ? b : null; // that candle has finished: the new ones are on their way
+    const add = v => { if (v > b[2]) b[2] = v; if (v < b[3]) b[3] = v; };
+    for (const x of WS.buf[st.detail] || []) if (x.t >= t * 1000) add(x.px);
+    if (px > 0) { add(px); b[4] = px; }
+    return b;
   }
   function drawChart() {
-    const svg = $('#chart'), ch = st.chart, r = st.res.find(x => x.id === st.detail);
-    if (!svg || !r) return;
+    const svg = $('#chart'), ch = st.chart, r = st.res.find(x => x.id === st.detail), T = trade();
+    if (!svg || !(r || T)) return;
     const W = svg.clientWidth || 340, H = svg.clientHeight || 230;
-    if (!ch || !ch.bars || !ch.bars.length) { svg.innerHTML = '<text x="' + W / 2 + '" y="' + H / 2 + '" text-anchor="middle" fill="var(--mut)" font-size="13">Loading chart…</text>'; return; }
-    const v = view(r), P = v.P;
-    const lines = [
-      { v: P.tp, c: 'var(--up)', t: 'TP ' + P.tpS },
-      { v: r.price, c: 'var(--mut)', t: r.priceS },
-      { v: P.sl, c: 'var(--dn)', t: 'SL ' + P.slS }
-    ];
-    if (v.sw) lines.push({ v: v.level, c: 'var(--c1)', t: 'Swept ' + v.levelS });
-    const bars = ch.bars, n = bars.length, padT = 26, padB = 12;
-    const padR = Math.min(130, Math.round(14 + Math.max.apply(null, lines.map(L => L.t.length)) * 6.8));
+    if (!ch || !ch.bars || !ch.bars.length) { svg.innerHTML = '<text x="' + W / 2 + '" y="' + H / 2 + '" text-anchor="middle" fill="var(--mut)" font-size="13">' + (ch && ch.err ? 'Could not load the chart, trying again…' : 'Loading chart…') + '</text>'; return; }
+    const gone = !!T && T.k === 'gone', px = T && !gone && T.now > 0 ? T.now : coinPx(), lines = [];
+    if (T) {
+      const f = v => (T.tick ? priceTxt(v, T.tick) : fmtPx(v));
+      T.tp.slice(0, 2).forEach(v => lines.push({ v, c: 'var(--up)', t: 'TP ' + f(v) }));
+      if (T.entry > 0) lines.push({ v: T.entry, c: 'var(--ink)', t: (T.k === 'wait' || (gone && T.o.k === 'wait' && !T.h) ? 'Limit ' : 'Entry ') + f(T.entry) });
+      if (gone ? T.h : T.now > 0) lines.push({ v: T.now, c: 'var(--ink)', t: (gone ? 'Exit ' : '') + f(T.now), tag: !gone });
+      T.sl.slice(0, 2).forEach(v => lines.push({ v, c: 'var(--dn)', t: 'SL ' + f(v) }));
+    } else {
+      const v = view(r), P = v.P;
+      lines.push({ v: P.tp, c: 'var(--up)', t: 'TP ' + P.tpS }, { v: px, c: 'var(--mut)', t: pxLike(px, r.priceS) }, { v: P.sl, c: 'var(--dn)', t: 'SL ' + P.slS });
+      if (v.sw) lines.push({ v: v.level, c: 'var(--c1)', t: 'Swept ' + v.levelS });
+    }
+    const bars = ch.bars.slice(), fb = formingBar(ch, px);
+    if (fb) bars.push(fb);
+    const n = bars.length, at = ms => { let i = -1; while (i + 1 < n && bars[i + 1][0] * 1000 <= ms) i++; return i; };
+    // Where the trade was opened (and closed). A new trade gets empty room on the right, so its box can be seen.
+    const i0 = T && T.at > 0 ? at(T.at - 1) : -1, i1 = gone ? at(T.end - 1) : n - 1, slots = n + (i0 >= 0 && !gone ? Math.max(0, Math.round(n * 0.22) - (n - 1 - i0)) : 0);
+    const padT = 26, padB = 24, padR = Math.min(130, Math.round(16 + Math.max.apply(null, lines.map(L => L.t.length)) * 6.8)), end = W - padR + 2;
     let lo = Infinity, hi = -Infinity;
     for (const b of bars) { lo = Math.min(lo, b[3]); hi = Math.max(hi, b[2]); }
     for (const L of lines) { lo = Math.min(lo, L.v); hi = Math.max(hi, L.v); }
     const pad = (hi - lo) * 0.05 || hi * 0.001; lo -= pad; hi += pad;
-    const cw = (W - padR) / n, y = val => padT + (hi - val) / (hi - lo) * (H - padT - padB);
+    const cw = (W - padR) / slots, y = val => padT + (hi - val) / (hi - lo) * (H - padT - padB);
     let s = '';
+    // Times under the chart: a few full hours or quarters.
+    const tz = new Date().getTimezoneOffset() * 60, step = [900, 1800, 3600, 7200, 14400, 28800, 43200].find(q => ch.sec * n / q <= 5.2) || 86400;
+    bars.forEach((b, i) => {
+      const l = b[0] - tz, x = (i + 0.5) * cw;
+      if (l % step || x < 18 || x > end - 16) return;
+      s += '<line x1="' + x.toFixed(1) + '" x2="' + x.toFixed(1) + '" y1="' + padT + '" y2="' + (H - padB + 4) + '" stroke="var(--line)" stroke-width="1" opacity=".55"/>' +
+        '<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" fill="var(--mut)" font-size="10">' + (l % 86400 ? hm(b[0] * 1000) : esc(new Date(b[0] * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }))) + '</text>';
+    });
+    if (T && T.entry > 0) {
+      const x0 = i0 > 0 ? i0 * cw : 0, x1 = gone ? Math.max(x0 + 2, (i1 + 1) * cw) : end, pick = (a, up) => (a.length ? Math[up ? 'max' : 'min'].apply(null, a) : 0);
+      const zone = (v, c) => { const a = y(Math.max(T.entry, v)), b = y(Math.min(T.entry, v)); s += '<rect class="zone" x="' + x0.toFixed(1) + '" y="' + a.toFixed(1) + '" width="' + (x1 - x0).toFixed(1) + '" height="' + (b - a).toFixed(1) + '" fill="' + c + '" opacity=".12"/>'; };
+      const tp = pick(T.tp, T.d > 0), sl = pick(T.sl, T.d > 0);
+      if (tp > 0) zone(tp, 'var(--up)');
+      if (sl > 0 && (T.entry - sl) * T.d > 0) zone(sl, 'var(--dn)'); // a stop past the entry protects profit: nothing to lose there
+    }
     for (let i = 0; i < n; i++) {
       const b = bars[i], x = i * cw + cw / 2, upb = b[4] >= b[1], col = upb ? 'var(--up)' : 'var(--dn)';
       const yo = y(b[1]), yc = y(b[4]);
@@ -5321,7 +5503,7 @@ function pageScript() {
       return pts.length > 1 ? '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + col + '" stroke-width="1.6" stroke-linejoin="round"/>' : '';
     };
     s += poly(ch.e21 || [], 'var(--warn)') + poly(ch.e9 || [], 'var(--c1)');
-    const ys = lines.map(L => y(L.v)), gap = 14;
+    const ys = lines.map(L => y(L.v)), gap = 15;
     const ord = ys.map((val, i) => ({ i, y: val })).sort((a, b) => a.y - b.y);
     for (let k = 1; k < ord.length; k++) if (ord[k].y - ord[k - 1].y < gap) ord[k].y = ord[k - 1].y + gap;
     const over = ord[ord.length - 1].y - (H - 8);
@@ -5329,9 +5511,16 @@ function pageScript() {
     for (let k = ord.length - 2; k >= 0; k--) if (ord[k + 1].y - ord[k].y < gap) ord[k].y = ord[k + 1].y - gap;
     const lab = []; for (const o of ord) lab[o.i] = Math.max(10, o.y);
     lines.forEach((L, i) => {
-      s += '<line x1="0" x2="' + (W - padR + 2) + '" y1="' + ys[i].toFixed(1) + '" y2="' + ys[i].toFixed(1) + '" stroke="' + L.c + '" stroke-dasharray="4 4" stroke-width="1"/>';
-      s += '<text x="' + (W - padR + 6) + '" y="' + (lab[i] + 4).toFixed(1) + '" fill="' + L.c + '" font-size="11" font-weight="600">' + esc(L.t) + '</text>';
+      s += '<path d="M0 ' + ys[i].toFixed(1) + 'H' + end + '" stroke="' + L.c + '" stroke-dasharray="4 4" stroke-width="1" fill="none"/>';
+      if (Math.abs(lab[i] - ys[i]) > 1.5) s += '<path d="M' + end + ' ' + ys[i].toFixed(1) + 'L' + (end + 5) + ' ' + lab[i].toFixed(1) + '" stroke="' + L.c + '" stroke-width="1" fill="none"/>'; // a label that had to move keeps a line to its price
+      if (L.tag) s += '<rect x="' + (end + 3) + '" y="' + (lab[i] - 8).toFixed(1) + '" width="' + (padR - 7) + '" height="16" rx="4" fill="var(--ink)"/>';
+      s += '<text x="' + (end + 7) + '" y="' + (lab[i] + 4).toFixed(1) + '" fill="' + (L.tag ? 'var(--bg)' : L.c) + '" font-size="11" font-weight="600">' + esc(L.t) + '</text>';
     });
+    if (T && i0 >= 0 && T.k !== 'wait' && !(gone && T.o.k === 'wait' && !T.h)) {
+      const b = bars[i0], x = (i0 + 0.5) * cw, up = T.d > 0, q = up ? Math.min(y(b[3]) + 5, H - padB - 10) : Math.max(y(b[2]) - 5, 12), h = up ? 9 : -9;
+      s += '<path class="mk" d="M' + x.toFixed(1) + ' ' + q.toFixed(1) + 'l5.5 ' + h + 'h-11z" fill="' + (up ? 'var(--up)' : 'var(--dn)') + '" stroke="var(--card)" stroke-width="2" paint-order="stroke" stroke-linejoin="round"/>';
+      if (gone && T.h && i1 >= 0) s += '<circle class="mk" cx="' + ((i1 + 0.5) * cw).toFixed(1) + '" cy="' + y(T.now).toFixed(1) + '" r="4.5" fill="var(--ink)" stroke="var(--card)" stroke-width="2"/>';
+    }
     svg.innerHTML = s;
   }
   function qualityBox(r, v) {
@@ -5589,7 +5778,7 @@ function pageScript() {
       '<dt>Funding</dt><dd class="' + (s.fund > 0.004 ? 'up' : s.fund < -0.004 ? 'dn' : '') + '">' + pm2(s.fund || 0) + ' USDT <small>included</small></dd></dl>';
     h += '<h4>Open (' + p.pos.length + ')</h4>';
     if (!p.pos.length) h += '<p class="help">No open paper positions. Open a coin and tap the Paper button.</p>';
-    for (const x of p.pos) h += '<div class="pos"><div><div class="t"><span class="dir ' + (x.d > 0 ? 'long' : 'short') + '">' + esc(x.dir) + '</span> ' + esc(x.b) + ' <span class="s">' + esc(XN[x.ex]) + '</span></div><div><b class="' + (x.upl >= 0 ? 'up' : 'dn') + '">' + sg(x.upl) + ' USDT</b></div></div><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div>';
+    for (const x of p.pos) h += '<div class="pos" data-pos="paper:' + esc(x.id) + '"><div><div class="t"><span class="dir ' + (x.d > 0 ? 'long' : 'short') + '">' + esc(x.dir) + '</span> ' + coinBtn(x.b, 'paper:' + x.id) + ' <span class="s">' + esc(XN[x.ex]) + '</span></div><div><b class="' + (x.upl >= 0 ? 'up' : 'dn') + '">' + sg(x.upl) + ' USDT</b></div></div><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div>';
     if (p.groups && p.groups.length) {
       const nm = { q: 'Quality grade', setup: 'Setup', score: 'Score', ex: 'Exchange', side: 'Side', flow: 'Order flow', tfs: 'Timeframes agree' };
       h += '<h4>Which setups work</h4><p class="help">From your closed paper trades. Small samples (under ~30 trades) are noise, not proof.</p>';
@@ -5690,7 +5879,7 @@ function pageScript() {
   // ---- events
   window.addEventListener('scroll', () => document.body.classList.toggle('scrolled', (window.scrollY || 0) > 4), { passive: true });
   document.addEventListener('click', e => {
-    const t = e.target.closest('[data-act],[data-f],[data-m],[data-tf],[data-bt],[data-card],[data-x],[data-xd]');
+    const t = e.target.closest('[data-act],[data-f],[data-m],[data-tf],[data-bt],[data-card],[data-x],[data-xd],[data-pos],[data-view]');
     if (!t) return;
     if (t.dataset.f) { st.f = t.dataset.f; document.querySelectorAll('#filters button').forEach(b => b.classList.toggle('on', b === t)); renderList(); return; }
     if (t.dataset.x) { st.xf = t.dataset.x; renderExBar(); renderList(); renderHeat(); window.scrollTo(0, 0); return; }
@@ -5700,7 +5889,9 @@ function pageScript() {
       renderStrat(); renderList(); renderHeat(); send({ a: 'mode', m: st.strat });
       return;
     }
-    if (t.dataset.tf) { st.tf = t.dataset.tf; st.chart = null; renderDetail(false); send({ a: 'detail', c: st.detail, tf: st.tf }); return; }
+    if (t.dataset.tf) { st.tf = t.dataset.tf; st.chart = null; renderDetail(true); return; }
+    if (t.dataset.pos) { openTrade(t.dataset.pos); return; }
+    if (t.dataset.view !== undefined) { st.tk = t.dataset.view; renderDetail(true); return; }
     if (t.dataset.bt) { const kv = t.dataset.bt.split(':'); st.btCfg[kv[0]] = kv[0] === 'ex' ? kv[1] : Number(kv[1]); renderBt(); return; }
     if (t.dataset.card) { openDetail(t.dataset.card); return; }
     const act = t.dataset.act;
@@ -5729,7 +5920,11 @@ function pageScript() {
     else if (act === 'settings') { st.keyMsg = null; st.exMsg = {}; closeSheet(); openSheet('settings'); renderSettings(false); $('#sheet').scrollTop = 0; }
     else if (act === 'bt') { closeSheet(); openSheet('bt'); renderBt(); $('#sheet').scrollTop = 0; }
     else if (act === 'btrun') { st.btBusy = true; st.bt = null; st.btProg = null; renderBtOut(); send({ a: 'backtest', ex: st.btCfg.ex, days: st.btCfg.days, coins: st.btCfg.coins, minScore: st.btCfg.min }); }
-    else if (act === 'sclose') closeSheet();
+    else if (act === 'sclose') {
+      const y = st.sheet === 'detail' ? st.back : null;
+      closeSheet();
+      if (y !== null) { openSheet('paper'); renderPaper(); $('#sheet').scrollTop = y; }
+    }
     else if (act === 'weak') { st.weak = !st.weak; renderList(); }
     else if (act === 'exch') renderExModal();
     else if (act === 'exsave') {
@@ -5806,7 +6001,7 @@ function pageScript() {
     trimBufs();
     for (const c of Object.keys(WS.buf)) st.of[c] = ofStats(c);
     updateOfLines();
-    if (st.sheet === 'detail') renderOfPanel();
+    if (st.sheet === 'detail') { renderOfPanel(); tradeTick(); }
     renderStatus();
   }, 1000);
   setInterval(() => {
@@ -5828,7 +6023,7 @@ function pageScript() {
   renderStrat();
   renderExBar();
   renderList();
-  window.__grPage = { st, treemap, renderHeat, renderRisk, renderPort, miniChart, posChips, stopTxt };
+  window.__grPage = { st, treemap, renderHeat, renderRisk, renderPort, miniChart, posChips, stopTxt, trade, paperAt, WS };
   window.__booted = true;
   send({ a: 'ready' });
 }
