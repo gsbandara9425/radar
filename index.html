@@ -138,7 +138,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.12.1';
+const APP_VERSION = '1.12.2';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -3951,6 +3951,7 @@ body.m-real .modesw::before{transform:translateX(100%)}
 .modesw button{position:relative;z-index:1;min-height:54px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:14px;color:var(--mut)}
 .modesw b{font:700 18px/1.05 var(--num);letter-spacing:.01em;display:inline-flex;align-items:center;gap:5px}
 .modesw small{font-size:11.5px;line-height:1.2}
+.modesw:empty{min-height:64px}
 .modesw button[aria-pressed=true]{color:var(--lamp)}
 .modesw button[aria-pressed=true] small{color:var(--ink);opacity:.72}
 .modesw .lk{width:11px;height:11px}
@@ -4665,6 +4666,7 @@ function pageScript() {
       case 'scan':
         st.res = m.results || []; st.at = m.at; if (!m.part) { st.stats = m.stats; st.scanning = false; st.prog = null; } // part: the first coins, while the rest still loads
         renderExBar(); renderExWarn(); renderList(); renderHeat(); renderStatus();
+        if (!(st.pulse && st.pulse.px > 0)) renderPulse();
         if (st.sheet === 'detail') renderDetail(true);
         break;
       case 'next': st.next = m.at; renderStatus(); break;
@@ -4766,6 +4768,7 @@ function pageScript() {
   function renderStrat() { document.querySelectorAll('#strats button').forEach(b => b.classList.toggle('on', b.dataset.m === st.strat)); }
   function exStat(x) { return (st.stats && st.stats.ex && st.stats.ex[x]) || null; }
   function renderExBar() {
+    if (st.first) { $('#exbar').innerHTML = '<span class="xchip" style="visibility:hidden">All</span>'; return; } // keeps the place
     const on = exOn();
     let h = '';
     if (on.length > 1) {
@@ -5210,7 +5213,7 @@ function pageScript() {
   }
   function renderPulse() {
     const el = $('#pulse'), P = st.pulse;
-    if (!P || !(P.px > 0)) { el.innerHTML = ''; return; }
+    if (!P || !(P.px > 0)) { el.innerHTML = st.at ? '' : sech('Market pulse') + '<div class="skel" style="height:322px"></div>'; return; }
     const paused = P.pauseUntil > Date.now(), arrow = P.trend === 'up' ? '▲' : P.trend === 'down' ? '▼' : '•';
     const upShare = P.n ? Math.round((P.up15 || 0) / P.n * 100) : 0;
     const fp = v => (v == null || !isFinite(v) ? '–' : pct(v * 100, 3).replace('+', ''));
@@ -5899,6 +5902,7 @@ function pageScript() {
   const dayTime = t => (t >= dayStart() ? 'today ' : new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ') + hm(t);
   function renderTrades() {
     if (st.tab !== 'trades') return;
+    if (st.first) { put($('#tr-open'), sech('Open trades') + '<div class="skel"></div>'); return; } // the settings are not here yet
     const P = st.paper, real = realOn(), o = openRows(), ex = XN[realExP()];
     put($('#tr-open'), sech(st.S.paper || real ? 'Open trades' : 'Open paper trades', o.n) + (o.n ? o.h : '<div class="empty">' + (st.S.paper ? 'Nothing is open. Start auto trading on Home, or open a coin in Signals and use its Paper button.'
       : !real ? 'Nothing is open. Choose Paper on Home to practise with virtual money.' : !realKey() ? 'Add your ' + ex + ' API key in Settings to see its positions.'
@@ -6160,6 +6164,7 @@ function pageScript() {
   }, 5000);
   try { const t = sessionStorage.getItem('gr-tab'); if (TABS.indexOf(t) >= 0) st.tab = t; } catch (e) { /* a page that was reloaded opens where it was */ }
   showTab();
+  renderPulse();
   renderStrat();
   renderExBar();
   renderList();
