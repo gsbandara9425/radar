@@ -138,7 +138,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.12.0';
+const APP_VERSION = '1.12.1';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -4443,7 +4443,7 @@ function pageScript() {
   const st = {
     S: {}, L: {}, res: [], at: 0, next: 0, stats: null, scanning: true, prog: null, f: 'all', xf: 'all', weak: false,
     keys: false, hint: '', test: false, acct: null, acctErr: '', pos: [], mode: null, acctLoaded: false,
-    tab: 'home', scr: {}, detail: null, tf: '5m', chart: null, tk: '', tr: null, askAt: 0, ordAt: 0, paperAt: 0, acctAt: 0, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
+    tab: 'home', scr: {}, grp: false, detail: null, tf: '5m', chart: null, tk: '', tr: null, askAt: 0, ordAt: 0, paperAt: 0, acctAt: 0, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
     strat: 'trend', first: true, of: {}, book: {}, cst: {}, flowBy: {}, meta: {}, flowOn: true,
     autoLive: false, autoLiveMsg: '', pulse: null, paper: null, port: null, risk: null, heatW: 0, exKeys: {}, exMsg: {}, remember: false,
     bt: null, btProg: null, btBusy: false, btCfg: { ex: 'gate', days: 7, coins: 10, min: 60 }
@@ -4723,7 +4723,8 @@ function pageScript() {
     late.delete(el);
     if (el._h !== h) { el._h = h; el.innerHTML = h; }
   };
-  const lift = () => setTimeout(() => { finger = null; new Map(late).forEach((h, el) => put(el, h)); }, 350); // after the click that follows the touch
+  // The click comes shortly after the touch ends. A second touch that has started by then keeps its own guard.
+  const lift = () => { const f = finger; setTimeout(() => { if (finger && finger !== f) return; finger = null; new Map(late).forEach((h, el) => put(el, h)); }, 350); };
   document.addEventListener('touchstart', e => { finger = e.target; }, { passive: true });
   document.addEventListener('touchend', lift, { passive: true });
   document.addEventListener('touchcancel', lift, { passive: true });
@@ -5522,7 +5523,7 @@ function pageScript() {
     put($('#trbox'), T.k === 'paper' ? paperBody(x) : T.k === 'wait' ? ordBody(x) : T.k === 'real' ? realBody(x) : !h ? '' :
       '<div class="pl"><span>Entry <b>' + esc(priceTxt(h.entry, T.tick)) + '</b></span><span>Exit <b>' + esc(priceTxt(h.exit, T.tick)) + '</b></span><span>Closed <b>' + hm(h.closedAt) + '</b></span><span>Time in trade <b>' + ago(h.openedAt, h.closedAt) + '</b></span></div>');
     put($('#trft'), T.k === 'paper' ? paperFoot(x) : T.k === 'wait' ? ordFoot(x) : T.k === 'real' ? realFoot(x) :
-      '<div class="pf"><span class="s">' + (h ? '<b>' + (WHY[h.why] || 'Closed') + '.</b> This trade is closed.' : T.o.k === 'wait' ? 'This order was not filled. It is no longer waiting.' : T.o.k === 'real' ? 'This position is closed. The result is in ' + esc(XN[exOf(st.detail)] || '') + '.' : 'This trade is closed.') + '</span>' + (h ? '<button class="btn-s" data-act="paper">History</button>' : '') + '</div>');
+      '<div class="pf"><span class="s">' + (h ? '<b>' + (WHY[h.why] || 'Closed') + '.</b> This trade is closed.' : T.o.k === 'wait' ? 'This order was not filled. It is no longer waiting.' : T.o.k === 'real' ? 'This position is closed. The result is in ' + esc(XN[exOf(st.detail)] || '') + '.' : 'This trade is closed.') + '</span>' + (h ? '<button class="btn-s" data-act="paper" data-to="tr-h">History</button>' : '') + '</div>');
   }
   // Runs every second and whenever the app sends new numbers.
   function tradeTick() {
@@ -5914,12 +5915,16 @@ function pageScript() {
     if (P.groups && P.groups.length) {
       const title = { q: 'Quality grade', setup: 'Setup', score: 'Score', ex: 'Exchange', side: 'Side', flow: 'Order flow', tfs: 'Timeframes agree' };
       let last = '';
-      h += sech('Which setups work') + '<div class="plist">';
-      for (const g of P.groups) {
-        if (g.k !== last) { h += '<h3 class="sec"' + (last ? '' : ' style="border-top:0"') + '>' + title[g.k] + '</h3>'; last = g.k; }
-        h += '<div class="gr"><span>' + esc(g.v) + ' <small>' + g.n + ' trade' + (g.n === 1 ? '' : 's') + '</small></span><b class="' + (g.avgR >= 0 ? 'up' : 'dn') + '">' + Math.round(g.rate * 100) + '% · ' + rr(g.avgR) + '</b></div>';
+      // Folded: it is long, and the history below is needed more often.
+      h += sech('Which setups work', 0, '<button class="btn-l" data-act="groups" aria-expanded="' + !!st.grp + '">' + (st.grp ? 'Hide' : 'Show') + '</button>');
+      if (st.grp) {
+        h += '<div class="plist">';
+        for (const g of P.groups) {
+          if (g.k !== last) { h += '<h3 class="sec"' + (last ? '' : ' style="border-top:0"') + '>' + title[g.k] + '</h3>'; last = g.k; }
+          h += '<div class="gr"><span>' + esc(g.v) + ' <small>' + g.n + ' trade' + (g.n === 1 ? '' : 's') + '</small></span><b class="' + (g.avgR >= 0 ? 'up' : 'dn') + '">' + Math.round(g.rate * 100) + '% · ' + rr(g.avgR) + '</b></div>';
+        }
+        h += '</div><p class="posnote">Share won and average result. Under about 30 trades this is noise, not proof.</p>';
       }
-      h += '</div><p class="posnote">Share won and average result. Under about 30 trades this is noise, not proof.</p>';
     }
     const why = { tp: 'take-profit', sl: 'stop-loss', be: 'moved stop' };
     h += sech('History', s.n, '', 'tr-h') + (P.hist.length ? '<div class="plist">' + P.hist.map(x => '<div class="trow">' + posHead(x.dir === 'LONG', '<b class="sym">' + esc(x.b) + '</b>', XN[x.ex], why[x.why] || 'closed by you') +
@@ -6013,6 +6018,7 @@ function pageScript() {
   // ---- events
   window.addEventListener('scroll', () => document.body.classList.toggle('scrolled', (window.scrollY || 0) > 4), { passive: true });
   document.addEventListener('click', e => {
+    finger = null; // the tap has arrived: what it changes is drawn at once
     const t = e.target.closest('[data-act],[data-f],[data-m],[data-tf],[data-bt],[data-card],[data-x],[data-xd],[data-pos],[data-view],[data-tab]');
     if (!t) return;
     if (t.dataset.tab) { goTab(t.dataset.tab); return; }
@@ -6090,6 +6096,7 @@ function pageScript() {
     else if (act === 'web') send({ a: 'open', id: st.detail });
     else if (act === 'rememberkeys') { st.remember = !!t.checked; send({ a: 'remember', on: st.remember }); }
     else if (act === 'paper') { closeSheet(); goTab('trades', true); goTo(t.dataset.to); send({ a: 'paper' }); }
+    else if (act === 'groups') { st.grp = !st.grp; renderTrades(); }
     else if (act === 'autolivearm') armModal();
     else if (act === 'autoliveconfirm') { const w = $('#al_word').value; closeModal(); busyFor(25000); send({ a: 'autolive', on: true, word: w }); }
     else if (act === 'autolivestop') send({ a: 'autolive', on: false });
