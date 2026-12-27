@@ -138,7 +138,7 @@ window.__grState = () => (typeof ST !== 'undefined' ? ST : null);
  * Signals are probabilities, not financial advice. Test with testnet keys first.
  */
 
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.12.0';
 const WEB = typeof __GR_WEB__ !== 'undefined'; // true in the Safari / Home Screen build (analysis only)
 const LIVE_HOST = 'https://api.gateio.ws';
 const TEST_HOST = 'https://api-testnet.gateapi.io';
@@ -170,7 +170,7 @@ const DEFAULTS = {
   notify: true, alertScore: 75,
   leverage: 5, riskPct: 1, maxMarginPct: 25, tpR: 2, slAtr: 1.2, maxSlipPct: 0.5,
   testnet: false, widgetN: 12, mode: 'trend', flow: true, btDays: 7, btCoins: 10, btMinScore: 60,
-  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoCap: 2.5, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, autoStopPct: 5, smart: true, exitPlan: 'room', trailMode: 'be', trailAt: 1, trailDist: 1, partialPct: 50, partialAt: 1, autoCool: 60, autoRest: false, realEx: 'gate', heatMode: 'c15', heatOn: true, pulseOn: true, pulseMove: 1.2, pulseMin: 30, btcFilter: 'off', fundMax: 0.1, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
+  paper: typeof __GR_WEB__ !== 'undefined', paperStart: 1000, autoOn: false, autoEx: 'all', autoTf: '5m', autoMax: 5, autoLev: 5, autoMargin: 50, autoCap: 2.5, autoMinScore: 60, autoOffset: 0.1, autoExpire: 30, autoStopPct: 5, smart: true, exitPlan: 'room', trailMode: 'be', trailAt: 1, trailDist: 1, partialPct: 50, partialAt: 1, autoCool: 60, autoRest: false, realEx: 'gate', heatMode: 'c15', listFull: false, pulseOn: true, pulseMove: 1.2, pulseMin: 30, btcFilter: 'off', fundMax: 0.1, exGate: true, exBinance: true, exMexc: typeof __GR_WEB__ === 'undefined', exBitget: true, btEx: 'gate' // MEXC does not allow web browsers (CORS), so the Safari build starts with it off
 };
 const LIMITS = {
   topN: [5, 80], minVolM: [0, 2000], refreshSec: [20, 900], minScore: [0, 100], alertScore: [30, 100],
@@ -3465,7 +3465,7 @@ async function handleAction(a) {
     }
     case 'ui': {
       const k = String(a.k || '');
-      if (k === 'heatMode' || k === 'heatOn') { ST.S = cleanSettings(Object.assign({}, ST.S, { [k]: a.v })); writeJSON('settings.json', ST.S); }
+      if (k === 'heatMode' || k === 'listFull') { ST.S = cleanSettings(Object.assign({}, ST.S, { [k]: a.v })); writeJSON('settings.json', ST.S); }
       break;
     }
     case 'statusNow': writeStatus(); break;
@@ -3901,7 +3901,7 @@ body{--lamp-rgb:var(--paper);--lamp:rgb(var(--lamp-rgb));--acc:var(--lamp)}
 body.m-real{--lamp-rgb:var(--real)}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;-webkit-text-size-adjust:100%}
-body{padding:0 14px calc(env(safe-area-inset-bottom) + 24px);overflow-x:hidden}
+body{padding:0 14px calc(env(safe-area-inset-bottom) + 84px);overflow-x:hidden}
 body.lock{overflow:hidden}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
 button:disabled{opacity:.45}
@@ -3930,6 +3930,20 @@ body.running .lampb::before{opacity:1;box-shadow:0 0 0 3px rgba(var(--lamp-rgb),
 .prog{position:absolute;left:0;right:0;bottom:-1px;height:2px;overflow:hidden;opacity:0;transition:opacity .2s}
 .prog.on{opacity:1}
 .prog i{display:block;height:100%;width:0;background:var(--lamp);transition:width .25s}
+/* four pages instead of one long one; the bar stays at the bottom, its lamp shows the open page */
+.page[hidden]{display:none}
+.vh{position:absolute;width:1px;height:1px;margin:0;overflow:hidden;clip-path:inset(50%)}
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:14;padding:0 8px env(safe-area-inset-bottom);background:rgba(10,19,25,.96);-webkit-backdrop-filter:saturate(1.3) blur(16px);backdrop-filter:saturate(1.3) blur(16px);border-top:1px solid var(--line)}
+.tabs>div{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));max-width:560px;margin:0 auto}
+.tabs>div::before{content:"";position:absolute;top:-1px;left:0;width:25%;height:2px;background:linear-gradient(90deg,transparent 26%,var(--lamp) 26%,var(--lamp) 74%,transparent 74%);transform:translateX(calc(var(--i,0)*100%));transition:transform .26s cubic-bezier(.3,.7,.2,1)}
+.tabs button{position:relative;min-height:58px;padding:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;color:var(--mut);font:600 12.5px/1 var(--num);letter-spacing:.02em}
+.tabs button[aria-current]{color:var(--lamp)}
+.tabs button:active{color:var(--ink)}
+.tabs svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.tabs .bdg{position:absolute;top:5px;left:calc(50% + 8px);min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--card2);box-shadow:0 0 0 1px var(--line);color:var(--ink);font:700 11.5px/18px var(--num);font-variant-numeric:tabular-nums;text-align:center}
+.tabs .bdg:empty{display:none}
+@media (prefers-reduced-motion:reduce){.tabs>div::before{transition:none}}
+.page>section:first-child>.sech{margin-top:12px}
 /* paper / real: a two-position switch; the lit side tints the whole screen */
 .modesw{position:relative;display:grid;grid-template-columns:1fr 1fr;margin:8px 0 10px;padding:4px;border-radius:18px;background:var(--card);border:1px solid var(--line)}
 .modesw::before{content:"";position:absolute;top:4px;bottom:4px;left:4px;width:calc(50% - 4px);border-radius:14px;background:rgba(var(--lamp-rgb),.12);border:1px solid rgba(var(--lamp-rgb),.55);transition:transform .3s cubic-bezier(.3,.7,.2,1),background-color .3s,border-color .3s}
@@ -4008,7 +4022,7 @@ body.m-real.running .automsg b{color:var(--lamp)}
 /* section headers */
 .sech{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:20px 2px 9px}
 .sech h2{margin:0;font:700 20px/1.1 var(--num);letter-spacing:.01em}
-.sech h2 span{color:var(--mut);font-weight:600;margin-left:7px}
+.sech h2 span{color:var(--mut);font-weight:600;margin-left:2px}
 .btn-l{min-height:36px;padding:0 2px;color:var(--acc);font-weight:600;font-size:14.5px}
 .posbox:empty,.pulse:empty{display:none}
 /* market pulse: what BTC and the whole market are doing right now */
@@ -4099,6 +4113,26 @@ body.m-real.running .automsg b{color:var(--lamp)}
 .xtabs button[aria-pressed=true]{color:var(--lamp);border-color:rgba(var(--lamp-rgb),.6);background:rgba(var(--lamp-rgb),.1)}
 .posnote{margin:8px 2px 0;color:var(--mut);font-size:13px}
 .posnote button{color:var(--acc);font-weight:600;padding:0}
+/* an open trade in two lines: the result, and where the price sits between stop and target. Closed trades use the same row */
+.trow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 14px;align-items:center;padding:12px 14px;border-top:1px solid var(--line)}
+.trow:first-child{border-top:0}
+.trow[data-pos]:active{background:var(--card2)}
+.trow .ph>*{flex:none}
+.trow:not([data-pos]) .ph{flex-wrap:wrap;row-gap:4px}
+.trow .ph .lev{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+.trow .pnl,.trow .wt{grid-column:2;grid-row:1/3;min-width:60px;text-align:right;font:600 19px/1 var(--num);font-variant-numeric:tabular-nums;white-space:nowrap}
+.trow .pnl small{display:block;font-size:12.5px;color:var(--mut);margin-top:6px;font-weight:600}
+.trow .wt{font-size:14px;color:var(--lamp)}
+.trl{display:flex;align-items:center;gap:8px;min-height:16px;font-size:12.5px;line-height:1.3;color:var(--mut)}
+.trl .rng{flex:1 1 auto;margin:0 6px 0 5px}
+.trl .ds{flex:none;min-width:74px;text-align:right;white-space:nowrap}
+.trl b{color:var(--ink);font:600 13.5px/1.2 var(--num);font-variant-numeric:tabular-nums}
+.pacc{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:14px}
+.pacc .kv{margin:0}
+.gr{display:flex;justify-content:space-between;gap:12px;padding:10px 14px;border-top:1px solid var(--line);font-size:14px}
+.gr small{color:var(--mut);font-size:12.5px;margin-left:4px}
+.gr b{font:600 15px/1.3 var(--num);font-variant-numeric:tabular-nums;white-space:nowrap}
+.sec+.gr{border-top:0}
 /* open positions: where the price sits between stop-loss and take-profit */
 .plist{background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden}
 .pos.prow{display:block;margin:0;padding:13px 14px 12px;border-top:1px solid var(--line)}
@@ -4147,6 +4181,25 @@ body.m-real.running .automsg b{color:var(--lamp)}
 .card{position:relative;padding:14px 14px 13px;border-top:1px solid var(--line);cursor:pointer}
 .card:first-child{border-top:0}
 .card:active{background:var(--card2)}
+/* one coin per row, like a quote board: what and which way, the last three hours, how good */
+.card.sr{display:grid;grid-template-columns:minmax(0,1fr) clamp(58px,100vw - 304px,84px) 42px;gap:0 12px;align-items:center;padding:11px 14px 10px}
+.sr .ttl{flex-wrap:nowrap}
+.sr .ttl>*{flex:none}
+.sr .sym{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:18.5px}
+.sr .r1b{flex-wrap:nowrap;gap:9px;margin-top:4px;overflow:hidden;white-space:nowrap}
+.sr .r1b>:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sr .sc b{font-size:22px}
+.sr .sc .grade{margin-top:5px}
+.tc{display:block;width:100%;height:30px;overflow:visible;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+.tc path{vector-effect:non-scaling-stroke}
+.tc.up{stroke:var(--up)}.tc.dn{stroke:var(--dn)}
+.q.qw{background:rgba(237,176,74,.16);color:var(--warn);padding-left:8px;padding-right:8px}
+@media(max-width:359px){.card.sr{grid-template-columns:minmax(0,1fr) 42px}.sr .tc{display:none}.sgb .seg button{padding:0 11px}}
+.stl{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 4px 2px}
+.stl .status{margin:0}
+#lview{flex:none;width:44px;height:38px;margin-right:-5px;color:var(--mut)}
+#lview svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.sgb{justify-content:space-between;margin-top:8px}
 .r1{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
 .ttl{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
 .sym{font:700 19px/1.1 var(--num);letter-spacing:.01em}
@@ -4176,12 +4229,16 @@ body.m-real.running .automsg b{color:var(--lamp)}
 .empty{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;color:var(--mut);font-size:14px}
 .list .empty{border:0;border-radius:0;padding:18px 16px}
 .skel{height:132px;border-radius:16px;background:linear-gradient(90deg,var(--card) 0%,var(--card2) 50%,var(--card) 100%);background-size:200% 100%;animation:sk 1.3s ease-in-out infinite;border:1px solid var(--line)}
-.list .skel{height:120px;border:0;border-radius:0;border-top:1px solid var(--line)}
+.list .skel{height:64px;border:0;border-radius:0;border-top:1px solid var(--line)}
 .list .skel:first-child{border-top:0}
 @keyframes sk{to{background-position:-200% 0}}
 .foot{color:var(--mut);font-size:12px;margin:18px 2px 0;line-height:1.55;opacity:.85}
 .sheet{position:fixed;inset:0;background:var(--bg);z-index:20;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 14px calc(env(safe-area-inset-bottom) + 28px)}
 .sheet[hidden],.modal[hidden]{display:none}
+/* coin page: the trade button is always in reach */
+.sheet.hasbar{padding-bottom:0}
+.tbar{position:sticky;bottom:0;z-index:2;margin:12px -14px 0;padding:10px 14px calc(env(safe-area-inset-bottom) + 10px);background:rgba(10,19,25,.96);-webkit-backdrop-filter:saturate(1.3) blur(16px);backdrop-filter:saturate(1.3) blur(16px);border-top:1px solid var(--line)}
+.tbar .go{margin:0}
 .sh-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:calc(env(safe-area-inset-top) + 12px) 0 10px;position:sticky;top:0;background:var(--bg);z-index:2}
 .sh-title{font:700 27px/1.05 var(--num);letter-spacing:.005em}
 .sh-title small{font-size:13px;color:var(--mut);font-weight:500;margin-left:4px}
@@ -4344,20 +4401,37 @@ const UI_BODY = `
   </div>
   <div id="prog" class="prog"><i></i></div>
 </header>
+<div class="page" id="p-home">
 <div id="modesw" class="modesw" role="group" aria-label="Trading mode"></div>
 <section id="acct" class="hero" aria-live="polite"><p class="msg"><span class="spin"></span>Loading&hellip;</p></section>
 <section id="portbox" class="portbox" aria-label="Portfolio"></section>
 <section id="posbox" class="posbox"></section>
 <section id="riskbox" class="riskbox" aria-label="Risk"></section>
-<section id="pulse" class="pulse" aria-label="Market pulse"></section>
-<section id="heat" class="heatbox" aria-label="Market map"></section>
-<div class="sech"><h2>Signals</h2><div class="seg" id="filters"><button data-f="all" class="on">All</button><button data-f="long" aria-label="Long only">&#9650;</button><button data-f="short" aria-label="Short only">&#9660;</button></div></div>
-<div class="bar"><div class="seg wide" id="strats"><button data-m="trend" class="on">Trend</button><button data-m="sweep">Sweep</button></div></div>
+</div>
+<div class="page" id="p-signals" hidden>
+<h2 class="vh">Signals</h2>
+<div class="bar sgb"><div class="seg" id="strats"><button data-m="trend" class="on">Trend</button><button data-m="sweep">Sweep</button></div><div class="seg" id="filters"><button data-f="all" class="on">All</button><button data-f="long" aria-label="Long only">&#9650;</button><button data-f="short" aria-label="Short only">&#9660;</button></div></div>
 <nav id="exbar" class="exbar" aria-label="Exchanges"></nav>
-<div id="status" class="status">Starting&hellip;</div>
+<div class="stl"><div id="status" class="status">Starting&hellip;</div><button id="lview" class="icon" data-act="listview"></button></div>
 <div id="exwarn" class="exwarn" hidden></div>
 <main id="list" class="list"></main>
 <p class="foot">Every enabled exchange is scanned at the same time with the same rules; “All” shows each coin once, from the exchange with the best score, and how many exchanges agree. Trend scores rank how well trend, momentum and timing line up on 1m, 5m and 15m. Sweep setups look for stop runs beyond a recent high or low that close back inside, with the stop just past the wick. Real orders work on Gate, Binance and Bitget; MEXC is analysis only. All scores are probabilities, not advice. Short-timeframe futures are high risk: practise on testnet, risk small, always keep the stop.</p>
+</div>
+<div class="page" id="p-market" hidden>
+<section id="pulse" class="pulse" aria-label="Market pulse"></section>
+<section id="heat" class="heatbox" aria-label="Market map"></section>
+</div>
+<div class="page" id="p-trades" hidden>
+<section id="tr-open"></section>
+<section id="tr-acct"></section>
+<section id="tr-hist"></section>
+</div>
+<nav id="tabs" class="tabs" aria-label="Pages"><div>
+<button data-tab="home" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.6"/><path d="M12 12l5.6-5.6"/><path d="M12 7.6a4.4 4.4 0 1 0 4.4 4.4"/></svg><span>Home</span><i class="bdg"></i></button>
+<button data-tab="signals" aria-label="Signals"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.8 19V5.4M3.8 9.4l4-4 4 4M16.2 5v13.6M12.2 14.6l4 4 4-4"/></svg><span>Signals</span><i class="bdg"></i></button>
+<button data-tab="market" aria-label="Market"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.6" y="4" width="8.6" height="16" rx="1.6"/><rect x="15.2" y="4" width="5.2" height="8.6" rx="1.6"/><path d="M15.2 17.4a1.4 1.4 0 0 1 1.4-1.4H19a1.4 1.4 0 0 1 1.4 1.4v1.2A1.4 1.4 0 0 1 19 20h-2.4a1.4 1.4 0 0 1-1.4-1.4z"/></svg><span>Market</span><i class="bdg"></i></button>
+<button data-tab="trades" aria-label="Trades"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.4 6.2h11M9.4 12h11M9.4 17.8h11M4 6.2h.6M4 12h.6M4 17.8h.6"/></svg><span>Trades</span><i class="bdg"></i></button>
+</div></nav>
 <div id="sheet" class="sheet" hidden></div>
 <div id="modal" class="modal" hidden><div class="modal-in" id="modalIn"></div></div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
@@ -4369,7 +4443,7 @@ function pageScript() {
   const st = {
     S: {}, L: {}, res: [], at: 0, next: 0, stats: null, scanning: true, prog: null, f: 'all', xf: 'all', weak: false,
     keys: false, hint: '', test: false, acct: null, acctErr: '', pos: [], mode: null, acctLoaded: false,
-    detail: null, tf: '5m', chart: null, tk: '', tr: null, back: null, askAt: 0, paperAt: 0, acctAt: 0, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
+    tab: 'home', scr: {}, detail: null, tf: '5m', chart: null, tk: '', tr: null, askAt: 0, ordAt: 0, paperAt: 0, acctAt: 0, pv: null, ord: null, sheet: null, keyMsg: null, modal: null,
     strat: 'trend', first: true, of: {}, book: {}, cst: {}, flowBy: {}, meta: {}, flowOn: true,
     autoLive: false, autoLiveMsg: '', pulse: null, paper: null, port: null, risk: null, heatW: 0, exKeys: {}, exMsg: {}, remember: false,
     bt: null, btProg: null, btBusy: false, btCfg: { ex: 'gate', days: 7, coins: 10, min: 60 }
@@ -4624,11 +4698,11 @@ function pageScript() {
         st.pv = m; renderConfirm();
         break;
       case 'orderStep': if (st.ord && st.ord.pid === m.pid) { st.ord.steps = m.steps; renderOrder(); } break;
-      case 'orderDone': if (st.ord && st.ord.pid === m.pid) { st.ord.steps = m.steps; st.ord.done = m; renderOrder(); } break;
+      case 'orderDone': if (m.opened && !m.paper) st.ordAt = Date.now(); if (st.ord && st.ord.pid === m.pid) { st.ord.steps = m.steps; st.ord.done = m; renderOrder(); } break;
       case 'keys': st.keyMsg = m; if (st.web) { st.exMsg.gate = m; renderExMsg('gate'); } else if (st.sheet === 'settings') renderKeyMsg(); break;
       case 'btProgress': st.btBusy = true; st.btProg = m; if (st.sheet === 'bt') renderBtOut(); break;
       case 'bt': st.btBusy = false; st.btProg = null; st.bt = m; if (st.sheet === 'bt') renderBtOut(); break;
-      case 'paper': st.paper = m; st.paperAt = Date.now(); renderAcct(); if (st.sheet === 'paper') renderPaper(); tradeTick(); break;
+      case 'paper': st.paper = m; st.paperAt = Date.now(); renderAcct(); tradeTick(); break;
       case 'autolive': st.autoLive = !!m.on; st.autoLiveMsg = m.msg || ''; if (m.base != null) st.autoBase = m.base; doneBusy(); renderAcct(); const ae = $('#al_msg'); if (ae) ae.textContent = st.autoLiveMsg; if (m.err) toast(m.msg, 'error'); if (st.sheet === 'settings') renderSettings(); break;
       case 'exkey': st.exMsg[m.ex] = m; renderExMsg(m.ex); break;
       case 'pulse': st.pulse = m; renderPulse(); break;
@@ -4636,6 +4710,55 @@ function pageScript() {
       case 'toast': toast(m.text, m.level); break;
       case 'alert': toast((m.title || '') + (m.body ? '\n' + m.body : ''), 'alert'); beep(); break;
     }
+  }
+
+  // ---- four pages: Home, Signals, Market, Trades. Each keeps its own scroll position.
+  const TABS = ['home', 'signals', 'market', 'trades'];
+  // Writes only what changed, and never under a finger: a row that is replaced during a tap would lose the tap.
+  let finger = null;
+  const late = new Map();
+  const put = (el, h) => {
+    if (!el) return;
+    if (finger && el.contains(finger)) { late.set(el, h); return; }
+    late.delete(el);
+    if (el._h !== h) { el._h = h; el.innerHTML = h; }
+  };
+  const lift = () => setTimeout(() => { finger = null; new Map(late).forEach((h, el) => put(el, h)); }, 350); // after the click that follows the touch
+  document.addEventListener('touchstart', e => { finger = e.target; }, { passive: true });
+  document.addEventListener('touchend', lift, { passive: true });
+  document.addEventListener('touchcancel', lift, { passive: true });
+  const tabBtn = t => $('#tabs [data-tab=' + t + ']');
+  function showTab() {
+    TABS.forEach((t, i) => {
+      const on = t === st.tab;
+      $('#p-' + t).hidden = !on;
+      if (on) { tabBtn(t).setAttribute('aria-current', 'page'); $('#tabs').style.setProperty('--i', i); } else tabBtn(t).removeAttribute('aria-current');
+    });
+    renderHeat(); renderTrades(); // drawn only while they can be seen
+  }
+  // top: start at the top of the page instead of where it was left. A tap on the open page also goes to its top.
+  function goTab(t, top) {
+    if (t === st.tab) { window.scrollTo({ top: 0, behavior: top || matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); return; }
+    st.scr[st.tab] = window.scrollY || 0;
+    st.tab = t; showTab();
+    window.scrollTo(0, top ? 0 : st.scr[t] || 0);
+    try { sessionStorage.setItem('gr-tab', t); } catch (e) { /* not every web view has it */ }
+  }
+  // Scrolls to one part of the open page, just below the header.
+  function goTo(id) {
+    const e = id && $('#' + id);
+    if (e) window.scrollTo(0, e.getBoundingClientRect().top + window.scrollY - $('header.top').offsetHeight - 14);
+  }
+  // The number on a tab: open trades, or coins with a grade A setup.
+  function badge(t, n, what) {
+    const b = tabBtn(t);
+    put(b.querySelector('.bdg'), n > 0 ? String(n) : '');
+    b.setAttribute('aria-label', b.querySelector('span').textContent + (n > 0 ? ', ' + n + ' ' + what : ''));
+  }
+  function countA() {
+    const sw = swMode(), on = exOn(), min = Number(st.S.minScore || 0), seen = {};
+    for (const r of st.res) { const q = sw ? r.sweep && r.sweep.q : r.q; if (q && q.g === 'A' && on.indexOf(r.ex) >= 0 && scoreOf(r, sw) >= min) seen[r.nb || r.c] = 1; }
+    return Object.keys(seen).length;
   }
 
   // ---- header / status / account
@@ -4710,7 +4833,7 @@ function pageScript() {
     $('#sub').textContent = on.length > 1 ? on.length + ' exchanges' : (XN[on[0]] || 'Gate') + ' futures';
     renderModeSw();
   }
-  function renderAcct() { renderMode(); renderHero(); renderPort(); renderPositions(); renderRisk(); }
+  function renderAcct() { renderMode(); renderHero(); renderPort(); renderPositions(); renderRisk(); renderTrades(); }
   // The radar scope doubles as the start / stop control.
   function wedge(a0, a1, r) {
     const p = a => [(60 + r * Math.sin(a * Math.PI / 180)).toFixed(2), (60 - r * Math.cos(a * Math.PI / 180)).toFixed(2)];
@@ -4837,11 +4960,9 @@ function pageScript() {
   const CHART_ICO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v4M8 16v5M16 3v3M16 13v5"/><rect x="5" y="7" width="6" height="9" rx="1"/><rect x="13" y="6" width="6" height="7" rx="1"/></svg>';
   const coinBtn = (b, ref) => '<button class="cb" data-pos="' + esc(ref) + '" aria-label="Open the ' + esc(b) + ' chart"><b class="sym">' + esc(b) + '</b>' + CHART_ICO + '</button>';
   const posId = p => p.id || 'gate:' + p.c;
-  function posHead(L, b, ex, lev, right, ref) {
-    return '<div class="ph"><span class="dir ' + (L ? 'long' : 'short') + '">' + (L ? 'Long' : 'Short') + '</span>' + coinBtn(b, ref) + (ex ? '<span class="xb">' + esc(ex) + '</span>' : '') + '<span class="lev">' + esc(lev) + '</span>' + right + '</div>';
-  }
+  const posHead = (L, b, ex, lev) => '<div class="ph"><span class="dir ' + (L ? 'long' : 'short') + '">' + (L ? 'Long' : 'Short') + '</span>' + b + (ex ? '<span class="xb">' + esc(ex) + '</span>' : '') + (lev ? '<span class="lev">' + esc(lev) + '</span>' : '') + '</div>';
   const pnlBox = (v, sub) => '<b class="pnl ' + cls(v) + '">' + sgnU(v) + '<small>' + sub + '</small></b>';
-  // What an open trade shows below its name, in the list and under its chart: prices and chips (Body), what happens next and the button (Foot).
+  // What an open trade shows under its chart: prices and chips (Body), what happens next and the button (Foot).
   const paperBody = x => rangeBar(x.sl, x.entry, x.last, x.tp) +
     '<div class="pl"><span>SL <b>' + esc(priceTxt(x.sl, x.tick)) + '</b></span><span>Entry <b>' + esc(priceTxt(x.entry, x.tick)) + '</b></span><span>Now <b>' + esc(priceTxt(x.last, x.tick)) + '</b></span><span>TP <b>' + esc(priceTxt(x.tp, x.tick)) + '</b></span></div>' + posChips(x.i);
   const paperFoot = x => '<div class="pf"><span class="s">' + (x.partial ? 'Paper · partial profit taken, stop at break-even' : x.beOn ? 'Paper · stop moved to protect profit' : 'Paper · stop-loss and take-profit watched') + stopTxt(x.i) + '</span><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div>';
@@ -4852,34 +4973,40 @@ function pageScript() {
   const realFoot = p => '<div class="pf"><span class="s">' + (p.slKnown === false ? 'Stop-loss could not be checked' : p.sl.length ? 'Stop-loss is set on ' + XN[realExP()] + stopTxt(p.i) : '<span class="dn">No stop-loss on ' + XN[realExP()] + '</span>') + '</span><button class="btn-s" data-act="askclose" data-c="' + esc(p.c) + '" data-ex="' + realExP() + '">Close</button></div>';
   const realSize = p => (p.sizeS || Math.abs(p.size)) + ' ' + (p.unit || 'cont') + ' · ' + p.lev + 'x';
   const roeOf = (pl, margin) => (margin ? pl / margin * 100 : 0);
+  // How far the price is on its way to the target, or to the stop.
+  const distOf = i => (i && i.prog != null && isFinite(i.prog) && i.prog >= 0 ? ['% to TP', i.prog, ''] : i && i.toSl != null && isFinite(i.toSl) && i.toSl > 0 ? ['% to stop', i.toSl, 'dn'] : null);
+  const distTxt = d => Math.min(999, Math.round(d[1] * 100)) + d[0];
+  // Two lines per open trade. A tap opens its chart, with all details and the Close button.
+  const tradeRow = (ref, L, b, ex, lev, line, right) => '<div class="trow" data-pos="' + esc(ref) + '">' + posHead(L, coinBtn(b, ref), ex, lev) + '<div class="trl">' + line + '</div>' + right + '</div>';
+  const gaugeLine = (bar, i) => { const d = distOf(i); return bar + '<span class="ds ' + (d ? d[2] : '') + '">' + (d ? distTxt(d) : '') + '</span>'; };
+  function paperRow(x) {
+    return tradeRow('paper:' + x.id, x.d > 0, x.b, XN[x.ex], x.lev + 'x', gaugeLine(rangeBar(x.sl, x.entry, x.last, x.tp), x.i), pnlBox(x.upl, pct(roeOf(x.upl, x.margin), 1)));
+  }
+  function ordRow(o) {
+    return tradeRow('paper:' + o.id, o.d > 0, o.b, XN[o.ex], o.lev + 'x', '<span>Limit <b>' + esc(priceTxt(o.limit, o.tick)) + '</b> until ' + hm(o.expireAt) + '</span>', '<span class="wt">Waiting</span>');
+  }
+  function realRow(p) {
+    const ex = XN[realExP()], bar = p.sl.length && p.tp.length ? rangeBar(p.sl[0], p.entry, p.mark, p.tp[0]) : '';
+    const line = p.slKnown === false ? '<span style="color:var(--warn)">Stop-loss could not be checked</span>' : !p.sl.length ? '<span class="dn">No stop-loss on ' + ex + '</span>' : bar ? gaugeLine(bar, p.i) : '<span>SL <b>' + esc(p.sl.join('/')) + '</b>, no take-profit</span>';
+    return tradeRow('real:' + posId(p), p.size > 0, sym(p.c), realExP() === 'gate' ? '' : ex, realSize(p), line, pnlBox(p.upnl, pct(roeOf(p.upnl, p.margin), 1)));
+  }
+  const realOn = () => !st.S.paper && !st.web;
+  // The open trades of the account that is switched on.
+  function openRows() {
+    const P = st.paper, a = realOn() ? (realKey() && st.acct ? st.pos.map(realRow) : []) : P ? P.pos.map(paperRow).concat((P.ord || []).map(ordRow)) : [];
+    return { n: a.length, h: a.length ? '<div class="plist">' + a.join('') + '</div>' : '' };
+  }
+  const sech = (t, n, right, id) => '<div class="sech"' + (id ? ' id="' + id + '"' : '') + '><h2>' + t + (n ? ' <span>' + n + '</span>' : '') + '</h2>' + (right || '') + '</div>';
   function renderPositions() {
-    const el = $('#posbox');
-    const row = (ref, h) => '<div class="pos prow" data-pos="' + esc(ref) + '">' + h + '</div>';
-    const paperRows = () => {
-      const p = st.paper;
-      let h = '';
-      for (const x of p.pos) h += row('paper:' + x.id, posHead(x.d > 0, x.b, XN[x.ex], x.lev + 'x', pnlBox(x.upl, pct(roeOf(x.upl, x.margin), 1)), 'paper:' + x.id) + paperBody(x) + paperFoot(x));
-      for (const o of (p.ord || [])) h += row('paper:' + o.id, posHead(o.d > 0, o.b, XN[o.ex], o.lev + 'x', '<span class="wt">Limit waiting</span>', 'paper:' + o.id) + ordBody(o) + ordFoot(o));
-      return h;
-    };
-    if (st.S.paper) {
-      const p = st.paper;
-      if (!p) { el.innerHTML = ''; return; }
-      const n = p.pos.length + (p.ord || []).length;
-      if (!n && !p.stats.n) { el.innerHTML = ''; return; }
-      el.innerHTML = '<div class="sech"><h2>Open positions' + (n ? '<span>' + n + '</span>' : '') + '</h2><button class="btn-l" data-act="paper">History</button></div>' +
-        (n ? '<div class="plist">' + paperRows() + '</div>' : '<p class="posnote">No open paper positions.</p>');
-      return;
-    }
+    const P = st.paper, o = openRows(), pp = P ? P.pos.length : 0, hist = '<button class="btn-l" data-act="paper" data-to="tr-h">History</button>';
     let h = '';
-    if (!st.web && realKey() && st.acct && st.pos.length) {
-      const rows = st.pos.map(p => row('real:' + posId(p), posHead(p.size > 0, sym(p.c), realExP() === 'gate' ? '' : XN[realExP()], realSize(p), pnlBox(p.upnl, pct(roeOf(p.upnl, p.margin), 1)), 'real:' + posId(p)) +
-        realBody(p) + '<div class="of" data-of="' + esc(posId(p)) + '">' + ofLine(posId(p)) + '</div>' + realFoot(p))).join('');
-      h = '<div class="sech"><h2>Open positions<span>' + st.pos.length + '</span></h2></div><div class="plist">' + rows + '</div>';
+    if (st.S.paper) { if (o.n || (P && P.stats.n)) h = sech('Open trades', o.n, hist) + (o.h || '<p class="posnote">No open paper trades.</p>'); }
+    else {
+      if (realOn() && o.n) h = sech('Open trades', o.n) + o.h;
+      if (pp) h += '<p class="posnote">' + pp + ' paper trade' + (pp > 1 ? 's are' : ' is') + ' still running. <button data-act="paper" data-to="tr-acct">View</button></p>';
     }
-    const pp = st.paper && st.paper.pos.length;
-    if (pp) h += '<p class="posnote">' + pp + ' paper position' + (pp > 1 ? 's are' : ' is') + ' still running. <button data-act="paper">View</button></p>';
-    el.innerHTML = h;
+    put($('#posbox'), h);
+    badge('trades', o.n, 'open');
   }
   // ---- v1.8: position details, risk meter, portfolio, market map, mini charts
   const ago = (t, to) => {
@@ -4895,8 +5022,8 @@ function pageScript() {
     if (i.R != null && isFinite(i.R)) c.push(ch(sg1(i.R) + 'R', i.R > 0.05 ? 'up' : i.R < -0.05 ? 'dn' : '', 'Profit measured in first stop distances'));
     if (i.at > 0) c.push(ch(ago(i.at)));
     if (i.fund != null && isFinite(i.fund)) c.push(ch('Funding ' + pm2(i.fund), i.fund > 0.004 ? 'up' : i.fund < -0.004 ? 'dn' : '', 'Funding payments since the trade opened, already in the result'));
-    if (i.prog != null && isFinite(i.prog) && i.prog >= 0) c.push(ch(Math.min(999, Math.round(i.prog * 100)) + '% to TP'));
-    else if (i.toSl != null && isFinite(i.toSl) && i.toSl > 0) c.push(ch(Math.min(999, Math.round(i.toSl * 100)) + '% to stop', 'dn'));
+    const dist = distOf(i);
+    if (dist) c.push(ch(distTxt(dist), dist[2]));
     if (i.part) c.push(ch('Partial taken', 'on'));
     if (i.room) c.push(ch('Stop and target stay put'));
     else if (i.be) c.push(ch(i.trail ? 'Trailing' : 'Stop at break-even', 'on'));
@@ -5019,7 +5146,7 @@ function pageScript() {
   function heatItems(sw) {
     const on = exOn(), by = {};
     for (const r of st.res) {
-      if (on.indexOf(r.ex) < 0 || (st.xf !== 'all' && r.ex !== st.xf)) continue;
+      if (on.indexOf(r.ex) < 0) continue;
       const k = r.nb || r.c, b = by[k];
       if (!b) by[k] = { r, vol: r.vol || 0 };
       else { b.vol = Math.max(b.vol, r.vol || 0); if (scoreOf(r, sw) > scoreOf(b.r, sw)) b.r = r; }
@@ -5028,14 +5155,12 @@ function pageScript() {
   }
   function renderHeat() {
     const el = $('#heat');
-    if (!el) return;
-    if (!st.at || !st.res.length) { el.innerHTML = ''; return; }
-    const on = st.S.heatOn !== false, mode = HM[st.S.heatMode] ? st.S.heatMode : 'c15', sw = swMode();
-    let h = '<div class="sech"><h2>Market map</h2><button class="btn-l" data-act="heattoggle" aria-expanded="' + on + '">' + (on ? 'Hide' : 'Show') + '</button></div>';
-    if (!on) { el.innerHTML = h; st.heatW = 0; return; }
-    const items = heatItems(sw);
-    if (!items.length) { el.innerHTML = h + '<div class="empty">No coins to show for this exchange yet.</div>'; st.heatW = 0; return; }
-    const W = Math.max(240, (el.clientWidth || 330) - 2), H = Math.round(Math.max(230, Math.min(340, W * 0.82)));
+    if (!el || st.tab !== 'market') return;
+    let h = sech('Market map');
+    if (!st.at) { el.innerHTML = h + '<div class="skel" style="height:340px"></div>'; return; }
+    const mode = HM[st.S.heatMode] ? st.S.heatMode : 'c15', sw = swMode(), items = heatItems(sw);
+    if (!items.length) { el.innerHTML = h + '<div class="empty">No coins passed the filters yet.</div>'; st.heatW = 0; return; }
+    const W = Math.max(240, (el.clientWidth || 330) - 2), H = Math.round(Math.max(260, Math.min(460, W * 1.08)));
     const tiles = treemap(items.map(it => Math.sqrt(Math.max(it.vol, 5e5))), W, H);
     h += '<div class="bar"><div class="seg wide" role="group" aria-label="Colour by">' + [['c15', '15m'], ['chg', '24h'], ['score', 'Score']].map(m => '<button data-act="heatmode" data-v="' + m[0] + '" class="' + (m[0] === mode ? 'on' : '') + '" aria-pressed="' + (m[0] === mode) + '">' + m[1] + '</button>').join('') + '</div></div>';
     h += '<div class="hm" style="height:' + H + 'px" role="group" aria-label="Market map, coloured by ' + HM[mode][0] + '">' + tiles.map(t => {
@@ -5087,14 +5212,14 @@ function pageScript() {
     if (!P || !(P.px > 0)) { el.innerHTML = ''; return; }
     const paused = P.pauseUntil > Date.now(), arrow = P.trend === 'up' ? '▲' : P.trend === 'down' ? '▼' : '•';
     const upShare = P.n ? Math.round((P.up15 || 0) / P.n * 100) : 0;
-    const fp = v => (v == null || !isFinite(v) ? '–' : (v * 100).toFixed(3) + '%');
+    const fp = v => (v == null || !isFinite(v) ? '–' : pct(v * 100, 3).replace('+', ''));
     const bs = exStat('binance'), noBn = exOn().indexOf('binance') < 0 ? 'needs Binance on' : bs && bs.err ? 'Binance not reachable' : 'first reading soon';
     el.innerHTML = '<div class="sech"><h2>Market pulse</h2><span class="pchip' + (paused ? ' hot' : st.S.pulseOn ? ' on' : '') + '">' + (paused ? 'Paused' : st.S.pulseOn ? 'Auto-pause on' : 'Auto-pause off') + '</span></div>' +
       '<div class="pgrid">' +
       '<div class="pc"><span>BTC ' + arrow + '</span><b>' + fmt(P.px, P.px >= 1000 ? 0 : 2) + '</b><small><b class="' + cls(P.ch15) + '">' + pct(P.ch15, 1) + '</b> 15m · <b class="' + cls(P.ch60) + '">' + pct(P.ch60, 1) + '</b> 1h</small></div>' +
       '<div class="pc"><span>Coins trending up (15m)</span><b>' + upShare + '%</b><div class="brd" aria-hidden="true"><i style="width:' + (P.n ? Math.round(((P.up15 || 0) / Math.max(1, (P.up15 || 0) + (P.dn15 || 0))) * 100) : 50) + '%"></i></div><small>' + (P.up15 || 0) + ' up · ' + (P.dn15 || 0) + ' down of ' + (P.n || 0) + '</small></div>' +
       '<div class="pc"><span>Funding, average</span><b>' + fp(P.fundAvg) + '</b><small>BTC ' + fp(P.fundBtc) + ' per 8h</small></div>' +
-      '<div class="pc"><span>Order books, all coins</span><b class="' + (P.book ? cls(P.book.v * 100) : '') + '">' + (P.book ? bookTxt(P.book.v) : '–') + '</b><small>' + (P.book ? 'within 1% · ' + P.book.n + ' coins' : noBn) + '</small></div>' +
+      '<div class="pc"><span>Order books, all coins</span><b class="' + (P.book && bookTxt(P.book.v) !== 'even' ? cls(P.book.v) : '') + '">' + (P.book ? bookTxt(P.book.v) : '–') + '</b><small>' + (P.book ? 'within 1% · ' + P.book.n + ' coins' : noBn) + '</small></div>' +
       '<div class="pc"><span>Taker flow, all coins</span><b class="' + (P.tk1h != null ? cls(P.tk1h * 100) : '') + '">' + (P.tk1h != null ? pct(P.tk1h * 100, 1) : '–') + '</b><small>' + (P.tk1h != null ? 'net market buying, 1h' : noBn) + '</small></div>' +
       '<div class="pc"><span>BTC open interest</span><b class="' + (P.oi1h != null ? cls(P.oi1h) : '') + '">' + (P.oi1h != null && isFinite(P.oi1h) ? pct(P.oi1h, 1) : '–') + '</b><small>change over 1h' + (P.oiSrc ? ' · ' + XN[P.oiSrc] : '') + '</small></div>' +
       '</div>' +
@@ -5192,9 +5317,29 @@ function pageScript() {
       (grouped ? xRow(r, true) : '') +
       '<div class="of" data-of="' + esc(r.id) + '">' + ofLine(r.id) + '</div></article>';
   }
+  // The closes of the last three hours as one line: green when the price is higher than at its start.
+  function tinyChart(r) {
+    const k = r.k5, n = k && k.v ? Math.floor(k.v.length / 4) : 0, c = [];
+    for (let i = 0; i < n; i++) c.push(k.v[i * 4 + 3]);
+    if (n < 8) return '<span class="tc"></span>';
+    const lo = Math.min.apply(null, c), hi = Math.max.apply(null, c), W = 84, H = 30;
+    return '<svg class="tc ' + (c[n - 1] >= c[0] ? 'up' : 'dn') + '" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" aria-hidden="true"><path d="' +
+      c.map((v, i) => (i ? 'L' : 'M') + (i / (n - 1) * W).toFixed(1) + ' ' + (2 + (hi - v) / (hi - lo || 1) * (H - 4)).toFixed(1)).join('') + '"/></svg>';
+  }
+  // One coin in one row: what, which way, how good. Everything else is on the coin page.
+  function signalRow(r, sw) {
+    const x = sw ? r.sweep : r, L = x.d > 0;
+    return '<article class="card sr ' + (L ? 'long' : 'short') + '" data-card="' + esc(r.id) + '"><div><div class="ttl"><span class="sym">' + esc(nm(r)) + '</span>' +
+      '<span class="dir ' + (L ? 'long' : 'short') + '">' + (L ? 'Long' : 'Short') + '</span>' + qChip(x.q) + (x.warn.length ? '<span class="q qw" role="img" aria-label="Warning: ' + esc(x.warn.join(', ')) + '">!</span>' : '') + '</div>' +
+      '<div class="r1b">' + pxTag(r) + '<span class="chg ' + (r.chg >= 0 ? 'up' : 'dn') + '">' + pct(r.chg) + '</span>' + (!sw && r.sweep ? '<span style="color:var(--acc)">Sweep</span>' : '') + (exOn().length > 1 ? '<span>' + esc(XN[r.ex] || r.ex) + '</span>' : '') + '</div></div>' +
+      tinyChart(r) + '<div class="sc"><b>' + Number(x.score) + '</b><span class="grade">' + esc(x.grade) + '</span></div></article>';
+  }
   function renderList() {
-    const el = $('#list');
-    if (!st.at) { el.innerHTML = '<div class="skel"></div><div class="skel"></div><div class="skel"></div>'; return; }
+    const el = $('#list'), full = !!st.S.listFull, lv = $('#lview');
+    put(lv, full ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="6.5" rx="2"/><rect x="4" y="13.5" width="16" height="6.5" rx="2"/></svg>');
+    lv.setAttribute('aria-label', full ? 'Show short rows' : 'Show full cards');
+    badge('signals', countA(), 'grade A');
+    if (!st.at) { put(el, '<div class="skel"></div>'.repeat(8)); return; }
     const sw = swMode(), on = exOn(), grouped = st.xf === 'all' && on.length > 1;
     let rows = st.res.filter(r => on.indexOf(r.ex) >= 0 && (st.xf === 'all' || r.ex === st.xf) && (!sw || r.sweep));
     // Grade first, then score. With the smart filter on, grade C goes to the folded part of the list.
@@ -5208,7 +5353,7 @@ function pageScript() {
     rows = rows.filter(r => st.f === 'all' || (st.f === 'long' ? dirOf(r, sw) > 0 : dirOf(r, sw) < 0));
     const min = Number(st.S.minScore || 0);
     const isGood = r => scoreOf(r, sw) >= min && gr(r) > 0, good = rows.filter(isGood), weak = rows.filter(r => !isGood(r));
-    const draw = r => (sw ? swCard(r, grouped) : card(r, grouped));
+    const draw = r => (!full ? signalRow(r, sw) : sw ? swCard(r, grouped) : card(r, grouped));
     let h = good.map(draw).join('');
     const scope = st.xf === 'all' ? '' : XN[st.xf] + ' ';
     if (!st.res.some(r => on.indexOf(r.ex) >= 0 && (st.xf === 'all' || r.ex === st.xf))) h = '<div class="empty">No ' + scope + 'coins passed the filters yet. Lower “Min 24h volume” or raise “Coins to scan” in Settings.</div>';
@@ -5216,19 +5361,19 @@ function pageScript() {
     else if (!good.length) h += '<div class="empty">No ' + scope + (st.f === 'all' ? '' : st.f + ' ') + (sw ? 'sweeps' : 'setups') + ' at score ' + min + '+' + (smart ? ' with grade A or B' : '') + ' right now. The next scan runs automatically.</div>';
     if (weak.length) h += st.weak ? '<h3 class="sec">Below ' + min + (smart ? ' or grade C' : '') + '</h3>' + weak.map(draw).join('') + '<button class="more" data-act="weak">Hide weaker coins</button>'
       : '<button class="more" data-act="weak">Show ' + weak.length + ' weaker ' + (sw ? 'sweeps' : 'coins') + '</button>';
-    el.innerHTML = h;
+    put(el, h);
   }
 
   // ---- detail sheet
-  function openSheet(kind) { st.sheet = kind; $('#sheet').hidden = false; document.body.classList.add('lock'); }
+  function openSheet(kind) { st.sheet = kind; $('#sheet').hidden = false; $('#sheet').classList.remove('hasbar'); document.body.classList.add('lock'); }
   function closeSheet() {
     const was = st.sheet === 'detail';
-    st.sheet = null; st.detail = null; st.tk = ''; st.tr = null; st.back = null; $('#sheet').hidden = true; $('#sheet').innerHTML = ''; document.body.classList.remove('lock');
+    st.sheet = null; st.detail = null; st.tk = ''; st.tr = null; $('#sheet').hidden = true; $('#sheet').innerHTML = ''; document.body.classList.remove('lock');
     if (was) { send({ a: 'focus', c: null }); wsEnsure(); }
   }
   // tk: '' = the coin's signal, 'paper' or 'real' = the user's own trade on that coin, on the same chart.
   function openDetail(id, tk) {
-    st.detail = id; st.chart = null; st.tk = tk || ''; st.tr = null; st.back = null;
+    st.detail = id; st.chart = null; st.tk = tk || ''; st.tr = null;
     st.tf = st.tk ? tradeTf(trade()) : st.strat === 'sweep' ? '1m' : '5m';
     openSheet('detail'); renderDetail(false);
     $('#sheet').scrollTop = 0;
@@ -5244,11 +5389,7 @@ function pageScript() {
     send({ a: 'focus', c: id });
     wsEnsure();
   }
-  function openTrade(ref) {
-    const i = ref.indexOf(':'), y = st.sheet === 'paper' ? $('#sheet').scrollTop : null;
-    openDetail(ref.slice(i + 1), ref.slice(0, i));
-    st.back = y; // opened from the Paper sheet: closing goes back there
-  }
+  const openTrade = ref => { const i = ref.indexOf(':'); openDetail(ref.slice(i + 1), ref.slice(0, i)); };
   // Asks for the candles: enough of them to show where the trade was opened.
   function askChart() {
     const T = trade(), sec = { '1m': 60, '5m': 300, '15m': 900 }[st.tf];
@@ -5327,35 +5468,22 @@ function pageScript() {
         ' <span class="' + (d > 0 ? 'up' : d < 0 ? 'dn' : '') + '">' + (s == null ? '–' : (d > 0 ? '▲' : '▼') + s) + '</span></button>';
     }).join('') + '</div>';
   }
+  // [the button that stays at the bottom of the page, links and notes that are part of the page]
   function tradeButtons(r, v, cls) {
-    if (st.S.paper) {
-      return '<button class="go ' + cls + '" data-act="prep">Paper ' + (v.sw ? 'sweep ' : '') + esc(v.dir) + ' (virtual)</button>' +
-        '<button class="link" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
-        '<p class="fine">Paper trading: virtual money, filled at the live price with fees and slippage. Nothing is sent to ' + esc(XN[r.ex]) + '.</p>';
-    }
-    if (st.web) {
-      return '<button class="go ghost" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
-        '<p class="fine">Analysis only in the Safari version. Place the order in the ' + esc(XN[r.ex]) + ' app using the entry, stop-loss and take-profit above.</p>';
-    }
-    if (r.ex === 'gate') {
-      return (st.keys ? '<button class="go ' + cls + '" data-act="prep">Prepare ' + (v.sw ? 'sweep ' : '') + esc(v.dir) + ' order</button>'
-        : '<button class="go ghost" data-act="settings">Add Gate API key to trade</button>') +
-        '<button class="link" data-act="web">Open ' + esc(nm(r)) + ' in Gate ↗</button>';
-    }
-    const twin = st.res.find(x => x.nb === r.nb && x.ex === 'gate' && exOn().indexOf('gate') >= 0);
+    const ex = esc(XN[r.ex]), go = (c, attr, t) => '<button class="go ' + c + '" ' + attr + '>' + t + '</button>', fine = t => '<p class="fine">' + t + '</p>';
+    const openTxt = 'Open ' + esc(nm(r)) + ' in ' + ex + ' ↗', web = '<button class="link" data-act="web">' + openTxt + '</button>', what = (v.sw ? 'sweep ' : '') + esc(v.dir);
+    // One trade per coin: with one open, the button leads to it.
+    const own = st.S.paper ? !!st.paper && st.paper.pos.some(x => x.id === r.id) : !st.web && st.pos.some(p => posId(p) === r.id);
+    const mine = own ? go('ghost', 'data-view="' + (st.S.paper ? 'paper' : 'real') + '"', 'Show my open trade') : '';
+    if (st.S.paper) return [mine || go(cls, 'data-act="prep"', 'Paper ' + what + ' (virtual)'), web + fine('Paper trading: virtual money, filled at the live price with fees and slippage. Nothing is sent to ' + ex + '.')];
+    if (st.web) return [go('ghost', 'data-act="web"', openTxt), fine('Analysis only in the Safari version. Place the order in the ' + ex + ' app using the entry, stop-loss and take-profit above.')];
+    if (r.ex === 'gate') return [mine || (st.keys ? go(cls, 'data-act="prep"', 'Prepare ' + what + ' order') : go('ghost', 'data-act="settings"', 'Add Gate API key to trade')), web];
+    const twin = st.res.find(x => x.nb === r.nb && x.ex === 'gate' && exOn().indexOf('gate') >= 0), gate = twin ? '<button class="link" data-xd="' + esc(twin.id) + '">Trade it on Gate (uses Gate’s own signal) →</button>' : '';
     if (r.ex === 'binance' || r.ex === 'bitget') {
-      if (keyFor(r.ex)) {
-        return '<button class="go ' + cls + '" data-act="prep">Prepare ' + (v.sw ? 'sweep ' : '') + esc(v.dir) + ' order on ' + esc(XN[r.ex]) + '</button>' +
-          '<button class="link" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
-          '<p class="fine">Real order on ' + esc(XN[r.ex]) + ' with stop-loss and take-profit. Your ' + esc(XN[r.ex]) + ' futures account must be in One-way mode.</p>';
-      }
-      return '<button class="go ghost" data-act="settings">Add ' + esc(XN[r.ex]) + ' API key to trade</button>' +
-        '<button class="link" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
-        (twin ? '<button class="link" data-xd="' + esc(twin.id) + '">Trade it on Gate (uses Gate’s own signal) →</button>' : '');
+      if (keyFor(r.ex)) return [mine || go(cls, 'data-act="prep"', 'Prepare ' + what + ' order on ' + ex), web + fine('Real order on ' + ex + ' with stop-loss and take-profit. Your ' + ex + ' futures account must be in One-way mode.')];
+      return [go('ghost', 'data-act="settings"', 'Add ' + ex + ' API key to trade'), web + gate];
     }
-    return '<button class="go ghost" data-act="web">Open ' + esc(nm(r)) + ' in ' + esc(XN[r.ex]) + ' ↗</button>' +
-      (twin ? '<button class="link" data-xd="' + esc(twin.id) + '">Trade it on Gate (uses Gate’s own signal) →</button>' : '') +
-      '<p class="fine">' + esc(XN[r.ex]) + ' is analysis-only here: real orders work on Gate, Binance and Bitget.' + (twin ? '' : ' This coin is not in the Gate scan.') + '</p>';
+    return [go('ghost', 'data-act="web"', openTxt), gate + fine(ex + ' is analysis-only here: real orders work on Gate, Binance and Bitget.' + (twin ? '' : ' This coin is not in the Gate scan.'))];
   }
   // Which trade the user has on the open coin.
   function ownTrade() {
@@ -5370,7 +5498,7 @@ function pageScript() {
   }
   const chartFig = (c, label) => '<div class="fig' + c + '"><svg id="chart" role="img" aria-label="' + esc(label) + '"></svg><div class="legend"><span><i style="background:var(--c1)"></i>EMA 9</span><span><i style="background:var(--warn)"></i>EMA 21</span></div></div>';
   const tfTable = r => '<table class="grid"><thead><tr><th></th><th>15m</th><th>5m</th><th>1m</th></tr></thead><tbody>' + gridRows(r) + '</tbody></table>' +
-    '<div class="facts">' + esc(XN[r.ex] || '') + ' · 24h ' + pct(r.chg) + ' · volume ' + fmtVol(r.vol) + ' USDT · funding ' + (r.fr * 100).toFixed(4) + '%' + (r.fr ? ' (' + (r.fr > 0 ? 'longs' : 'shorts') + ' pay' + (r.fh > 0 ? ', every ' + r.fh + ' h' : '') + ')' : '') + '</div>';
+    '<div class="facts">' + esc(XN[r.ex] || '') + ' · 24h ' + pct(r.chg) + ' · volume ' + fmtVol(r.vol) + ' USDT · funding ' + pct(r.fr * 100, 4).replace('+', '') + (r.fr ? ' (' + (r.fr > 0 ? 'longs' : 'shorts') + ' pay' + (r.fh > 0 ? ', every ' + r.fh + ' h' : '') + ')' : '') + '</div>';
   const tradeSig = T => [T.k, T.d, T.at, T.b].join();
   // The user's own trade: the chart first, then the same details as in the list.
   function renderTrade(r, T) {
@@ -5388,13 +5516,12 @@ function pageScript() {
     fillTrade(T);
   }
   const WHY = { tp: 'Take-profit hit', sl: 'Stop-loss hit', be: 'Stopped at break-even or by the trailing stop', manual: 'Closed by you' };
-  // Only what changed is written again: a button that is replaced while a finger is on it would lose the tap.
   function fillTrade(T) {
-    const put = (id, h) => { const el = $(id); if (el && el._h !== h) { el._h = h; el.innerHTML = h; } }, h = T.h, x = T.x;
-    put('#trpl', T.k === 'wait' ? '<div class="wt">Limit waiting</div>' : T.pl == null ? '' : pnlBox(T.pl, h ? (h.r > 0 ? '+' : h.r < 0 ? '−' : '') + Math.abs(h.r).toFixed(2) + 'R' : pct(T.roe, 1)));
-    put('#trbox', T.k === 'paper' ? paperBody(x) : T.k === 'wait' ? ordBody(x) : T.k === 'real' ? realBody(x) : !h ? '' :
+    const h = T.h, x = T.x;
+    put($('#trpl'), T.k === 'wait' ? '<div class="wt">Limit waiting</div>' : T.pl == null ? '' : pnlBox(T.pl, h ? (h.r > 0 ? '+' : h.r < 0 ? '−' : '') + Math.abs(h.r).toFixed(2) + 'R' : pct(T.roe, 1)));
+    put($('#trbox'), T.k === 'paper' ? paperBody(x) : T.k === 'wait' ? ordBody(x) : T.k === 'real' ? realBody(x) : !h ? '' :
       '<div class="pl"><span>Entry <b>' + esc(priceTxt(h.entry, T.tick)) + '</b></span><span>Exit <b>' + esc(priceTxt(h.exit, T.tick)) + '</b></span><span>Closed <b>' + hm(h.closedAt) + '</b></span><span>Time in trade <b>' + ago(h.openedAt, h.closedAt) + '</b></span></div>');
-    put('#trft', T.k === 'paper' ? paperFoot(x) : T.k === 'wait' ? ordFoot(x) : T.k === 'real' ? realFoot(x) :
+    put($('#trft'), T.k === 'paper' ? paperFoot(x) : T.k === 'wait' ? ordFoot(x) : T.k === 'real' ? realFoot(x) :
       '<div class="pf"><span class="s">' + (h ? '<b>' + (WHY[h.why] || 'Closed') + '.</b> This trade is closed.' : T.o.k === 'wait' ? 'This order was not filled. It is no longer waiting.' : T.o.k === 'real' ? 'This position is closed. The result is in ' + esc(XN[exOf(st.detail)] || '') + '.' : 'This trade is closed.') + '</span>' + (h ? '<button class="btn-s" data-act="paper">History</button>' : '') + '</div>');
   }
   // Runs every second and whenever the app sends new numbers.
@@ -5413,7 +5540,7 @@ function pageScript() {
     if (T) renderTrade(r, T);
     else if (!r) { el.innerHTML = '<div class="sh-head"><div class="sh-title">' + esc(sym(symOf(st.detail))) + '</div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div><div class="empty">This coin dropped out of the latest scan.</div>'; return; }
     else {
-      const v = view(r), L = v.d > 0, cls = L ? 'long' : 'short', P = v.P;
+      const v = view(r), L = v.d > 0, cls = L ? 'long' : 'short', P = v.P, B = tradeButtons(r, v, cls);
       el.innerHTML =
         '<div class="sh-head"><div><div class="sh-title">' + esc(nm(r)) + '<small>' + esc(XN[r.ex] || '') + ' USDT perp</small></div>' +
         '<div class="sh-sub"><span class="dir ' + cls + '">' + esc(v.dir) + '</span>' + qChip(v.q) + (v.sw ? '<span class="tag">SWEEP</span>' : '') +
@@ -5430,9 +5557,9 @@ function pageScript() {
         (v.why.length ? '<ul class="bul">' + v.why.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
         (v.warn.length ? '<ul class="bul w">' + v.warn.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>' : '') +
         qualityBox(r, v) +
-        '<section class="ofp" id="ofp"></section>' + tfTable(r) +
-        tradeButtons(r, v, cls);
+        '<section class="ofp" id="ofp"></section>' + tfTable(r) + B[1] + '<div class="tbar">' + B[0] + '</div>';
     }
+    el.classList.toggle('hasbar', !!$('.tbar', el));
     el.scrollTop = top;
     drawChart();
     renderOfPanel();
@@ -5767,33 +5894,40 @@ function pageScript() {
     const d = (function (t) { const x = String(t || '0.0001'); const i = x.indexOf('.'); return i < 0 ? 0 : x.replace(/0+$/, '').length - i - 1; })(tick);
     return Number(v).toFixed(Math.min(8, Math.max(0, d)));
   }
-  function renderPaper() {
-    const p = st.paper, el = $('#sheet');
-    if (!p) { el.innerHTML = '<div class="sh-head"><div class="sh-title">Paper account</div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div><div class="empty">Loading…</div>'; return; }
-    const sg = x => (x > 0 ? '+' : '') + fmt(x, 2), s = p.stats;
-    let h = '<div class="sh-head"><div><div class="sh-title">Paper account</div><div class="sh-sub">Virtual USDT · not real money</div></div><button class="icon" data-act="sclose" aria-label="Close">✕</button></div><div class="form">' +
-      '<dl class="kv"><dt>Equity</dt><dd>' + fmt(p.equity, 2) + ' USDT <small>start ' + fmt(p.start, 0) + '</small></dd><dt>Free</dt><dd>' + fmt(p.avail, 2) + ' USDT</dd>' +
-      '<dt>Closed trades</dt><dd>' + s.n + (s.n ? ' · win ' + Math.round(s.rate * 100) + '% · avg ' + (s.avgR >= 0 ? '+' : '') + s.avgR.toFixed(2) + 'R' : '') + '</dd>' +
-      '<dt>Realised</dt><dd class="' + (p.bal - p.start >= 0 ? 'up' : 'dn') + '">' + sg(p.bal - p.start) + ' USDT</dd>' +
-      '<dt>Funding</dt><dd class="' + (s.fund > 0.004 ? 'up' : s.fund < -0.004 ? 'dn' : '') + '">' + pm2(s.fund || 0) + ' USDT <small>included</small></dd></dl>';
-    h += '<h4>Open (' + p.pos.length + ')</h4>';
-    if (!p.pos.length) h += '<p class="help">No open paper positions. Open a coin and tap the Paper button.</p>';
-    for (const x of p.pos) h += '<div class="pos" data-pos="paper:' + esc(x.id) + '"><div><div class="t"><span class="dir ' + (x.d > 0 ? 'long' : 'short') + '">' + esc(x.dir) + '</span> ' + coinBtn(x.b, 'paper:' + x.id) + ' <span class="s">' + esc(XN[x.ex]) + '</span></div><div><b class="' + (x.upl >= 0 ? 'up' : 'dn') + '">' + sg(x.upl) + ' USDT</b></div></div><button class="btn-s" data-act="paperclose" data-id="' + esc(x.id) + '">Close</button></div>';
-    if (p.groups && p.groups.length) {
-      const nm = { q: 'Quality grade', setup: 'Setup', score: 'Score', ex: 'Exchange', side: 'Side', flow: 'Order flow', tfs: 'Timeframes agree' };
-      h += '<h4>Which setups work</h4><p class="help">From your closed paper trades. Small samples (under ~30 trades) are noise, not proof.</p>';
+  // ---- Trades page: what is open, the paper account, what was closed
+  const dayTime = t => (t >= dayStart() ? 'today ' : new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + ' ') + hm(t);
+  function renderTrades() {
+    if (st.tab !== 'trades') return;
+    const P = st.paper, real = realOn(), o = openRows(), ex = XN[realExP()];
+    put($('#tr-open'), sech(st.S.paper || real ? 'Open trades' : 'Open paper trades', o.n) + (o.n ? o.h : '<div class="empty">' + (st.S.paper ? 'Nothing is open. Start auto trading on Home, or open a coin in Signals and use its Paper button.'
+      : !real ? 'Nothing is open. Choose Paper on Home to practise with virtual money.' : !realKey() ? 'Add your ' + ex + ' API key in Settings to see its positions.'
+      : st.acctErr ? esc(st.acctErr) : !st.acct || st.acctAt < st.ordAt ? 'Loading your ' + ex + ' positions…' : 'Nothing is open on ' + ex + '.') + '</div>') +
+      (real ? '<p class="posnote">Closed real trades are listed in the ' + ex + ' app.</p>' : ''));
+    if (!P || (real && !P.pos.length && !P.hist.length)) { put($('#tr-acct'), ''); put($('#tr-hist'), ''); return; }
+    const sg = x => (x > 0 ? '+' : '') + fmt(x, 2), rr = x => (x < 0 ? '−' : '+') + Math.abs(x).toFixed(2) + 'R', s = P.stats, chip = c => (c ? ' class="' + c + '"' : '');
+    put($('#tr-acct'), sech('Paper account', 0, '<span class="pchip">Virtual USDT</span>') + (real && P.pos.length ? '<div class="plist" style="margin-bottom:10px">' + P.pos.map(paperRow).join('') + '</div>' : '') +
+      '<div class="pacc"><dl class="kv"><dt>Equity</dt><dd>' + fmt(P.equity, 2) + ' USDT <small>start ' + fmt(P.start, 0) + '</small></dd><dt>Free</dt><dd>' + fmt(P.avail, 2) + ' USDT</dd>' +
+      '<dt>Closed trades</dt><dd>' + s.n + (s.n ? ' · win ' + Math.round(s.rate * 100) + '% · avg ' + rr(s.avgR) : '') + '</dd>' +
+      '<dt>Realised</dt><dd' + chip(cls(P.bal - P.start)) + '>' + sg(P.bal - P.start) + ' USDT</dd>' +
+      '<dt>Funding</dt><dd' + chip(s.fund > 0.004 ? 'up' : s.fund < -0.004 ? 'dn' : '') + '>' + pm2(s.fund || 0) + ' USDT <small>included</small></dd></dl></div>');
+    let h = '';
+    if (P.groups && P.groups.length) {
+      const title = { q: 'Quality grade', setup: 'Setup', score: 'Score', ex: 'Exchange', side: 'Side', flow: 'Order flow', tfs: 'Timeframes agree' };
       let last = '';
-      for (const g of p.groups) {
-        if (g.k !== last) { h += '<div class="s" style="margin-top:8px"><b>' + nm[g.k] + '</b></div>'; last = g.k; }
-        h += '<div class="row"><span>' + esc(g.v) + ' <span class="s">(' + g.n + ')</span></span><span class="' + (g.avgR >= 0 ? 'up' : 'dn') + '">' + Math.round(g.rate * 100) + '% · ' + (g.avgR >= 0 ? '+' : '') + g.avgR.toFixed(2) + 'R</span></div>';
+      h += sech('Which setups work') + '<div class="plist">';
+      for (const g of P.groups) {
+        if (g.k !== last) { h += '<h3 class="sec"' + (last ? '' : ' style="border-top:0"') + '>' + title[g.k] + '</h3>'; last = g.k; }
+        h += '<div class="gr"><span>' + esc(g.v) + ' <small>' + g.n + ' trade' + (g.n === 1 ? '' : 's') + '</small></span><b class="' + (g.avgR >= 0 ? 'up' : 'dn') + '">' + Math.round(g.rate * 100) + '% · ' + rr(g.avgR) + '</b></div>';
       }
+      h += '</div><p class="posnote">Share won and average result. Under about 30 trades this is noise, not proof.</p>';
     }
-    h += '<h4>History</h4>';
-    if (!p.hist.length) h += '<p class="help">Closed trades appear here.</p>';
-    for (const x of p.hist) h += '<div class="pos"><div><div class="t"><span class="dir ' + (x.dir === 'LONG' ? 'long' : 'short') + '">' + esc(x.dir) + '</span> ' + esc(x.b) + ' <span class="s">' + esc(XN[x.ex]) + ' · ' + (x.why === 'tp' ? 'take-profit' : x.why === 'sl' ? 'stop-loss' : x.why === 'be' ? 'break-even/trail stop' : 'closed by you') + (x.partial ? ' · partial taken' : '') + '</span></div>' +
-      '<div class="s">' + esc(priceTxt(x.entry, x.tick)) + ' → ' + esc(priceTxt(x.exit, x.tick)) + ' · ' + new Date(x.closedAt).toLocaleString() + (Math.abs(x.fund || 0) >= 0.005 ? ' · funding ' + pm2(x.fund) : '') + '</div></div><div><b class="' + (x.pnl >= 0 ? 'up' : 'dn') + '">' + sg(x.pnl) + '</b><div class="s">' + (x.r >= 0 ? '+' : '') + x.r.toFixed(2) + 'R</div></div></div>';
-    h += '<button class="go ghost" data-act="paperaskreset" style="margin-top:14px">Reset paper account…</button><p class="help">Fees, slippage and funding payments are counted. Partial fills and exchange outages are not, so real trading is usually a bit worse. This is practice, not financial advice.</p></div>';
-    el.innerHTML = h;
+    const why = { tp: 'take-profit', sl: 'stop-loss', be: 'moved stop' };
+    h += sech('History', s.n, '', 'tr-h') + (P.hist.length ? '<div class="plist">' + P.hist.map(x => '<div class="trow">' + posHead(x.dir === 'LONG', '<b class="sym">' + esc(x.b) + '</b>', XN[x.ex], why[x.why] || 'closed by you') +
+      '<div class="trl"><span><span class="num">' + esc(priceTxt(x.entry, x.tick)) + ' → ' + esc(priceTxt(x.exit, x.tick)) + '</span> · ' + dayTime(x.closedAt) + (x.partial ? ' · partial taken' : '') + (Math.abs(x.fund || 0) >= 0.005 ? ' · funding ' + pm2(x.fund) : '') + '</span></div>' +
+      '<b class="pnl ' + cls(x.pnl) + '">' + sg(x.pnl) + '<small>' + rr(x.r) + '</small></b></div>').join('') + '</div>' + (s.n > P.hist.length ? '<p class="posnote">The last ' + P.hist.length + ' of ' + s.n + ' trades.</p>' : '')
+      : '<div class="empty">Closed trades appear here.</div>');
+    h += '<button class="go ghost" data-act="paperaskreset" style="margin-top:18px">Reset paper account…</button><p class="fine">Fees, slippage and funding payments are counted. Partial fills and exchange outages are not, so real trading is usually a bit worse. This is practice, not financial advice.</p>';
+    put($('#tr-hist'), h);
   }
   // ---- exchange API keys
   function exKeysHTML() {
@@ -5879,10 +6013,11 @@ function pageScript() {
   // ---- events
   window.addEventListener('scroll', () => document.body.classList.toggle('scrolled', (window.scrollY || 0) > 4), { passive: true });
   document.addEventListener('click', e => {
-    const t = e.target.closest('[data-act],[data-f],[data-m],[data-tf],[data-bt],[data-card],[data-x],[data-xd],[data-pos],[data-view]');
+    const t = e.target.closest('[data-act],[data-f],[data-m],[data-tf],[data-bt],[data-card],[data-x],[data-xd],[data-pos],[data-view],[data-tab]');
     if (!t) return;
+    if (t.dataset.tab) { goTab(t.dataset.tab); return; }
     if (t.dataset.f) { st.f = t.dataset.f; document.querySelectorAll('#filters button').forEach(b => b.classList.toggle('on', b === t)); renderList(); return; }
-    if (t.dataset.x) { st.xf = t.dataset.x; renderExBar(); renderList(); renderHeat(); window.scrollTo(0, 0); return; }
+    if (t.dataset.x) { st.xf = t.dataset.x; renderExBar(); renderList(); window.scrollTo(0, 0); return; }
     if (t.dataset.xd) { switchDetail(t.dataset.xd); return; }
     if (t.dataset.m) {
       st.strat = t.dataset.m === 'sweep' ? 'sweep' : 'trend';
@@ -5897,7 +6032,7 @@ function pageScript() {
     const act = t.dataset.act;
     if (act === 'scan') { st.scanning = true; st.prog = { d: 0, n: 0, phase: 'Markets' }; renderStatus(); send({ a: 'scan' }); }
     else if (act === 'heatmode') { st.S.heatMode = t.dataset.v; renderHeat(); send({ a: 'ui', k: 'heatMode', v: t.dataset.v }); }
-    else if (act === 'heattoggle') { st.S.heatOn = st.S.heatOn === false; renderHeat(); send({ a: 'ui', k: 'heatOn', v: st.S.heatOn }); }
+    else if (act === 'listview') { st.S.listFull = !st.S.listFull; renderList(); send({ a: 'ui', k: 'listFull', v: st.S.listFull }); }
     else if (act === 'setmode') {
       const toPaper = t.dataset.pm === 'paper';
       if (toPaper === !!st.S.paper) return;
@@ -5920,11 +6055,7 @@ function pageScript() {
     else if (act === 'settings') { st.keyMsg = null; st.exMsg = {}; closeSheet(); openSheet('settings'); renderSettings(false); $('#sheet').scrollTop = 0; }
     else if (act === 'bt') { closeSheet(); openSheet('bt'); renderBt(); $('#sheet').scrollTop = 0; }
     else if (act === 'btrun') { st.btBusy = true; st.bt = null; st.btProg = null; renderBtOut(); send({ a: 'backtest', ex: st.btCfg.ex, days: st.btCfg.days, coins: st.btCfg.coins, minScore: st.btCfg.min }); }
-    else if (act === 'sclose') {
-      const y = st.sheet === 'detail' ? st.back : null;
-      closeSheet();
-      if (y !== null) { openSheet('paper'); renderPaper(); $('#sheet').scrollTop = y; }
-    }
+    else if (act === 'sclose') closeSheet();
     else if (act === 'weak') { st.weak = !st.weak; renderList(); }
     else if (act === 'exch') renderExModal();
     else if (act === 'exsave') {
@@ -5949,7 +6080,7 @@ function pageScript() {
       if (st.ord && !st.ord.done) return;
       const opened = !!(st.ord && st.ord.done && st.ord.done.opened);
       closeModal();
-      if (opened) { closeSheet(); window.scrollTo(0, 0); }
+      if (opened) { closeSheet(); goTab('trades', true); } // the new trade is the first thing there
     }
     else if (act === 'askclose' || act === 'closenow') {
       const c = t.dataset.c, cx = TEX.indexOf(t.dataset.ex) >= 0 ? t.dataset.ex : realExP();
@@ -5958,7 +6089,7 @@ function pageScript() {
     }
     else if (act === 'web') send({ a: 'open', id: st.detail });
     else if (act === 'rememberkeys') { st.remember = !!t.checked; send({ a: 'remember', on: st.remember }); }
-    else if (act === 'paper') { closeSheet(); openSheet('paper'); renderPaper(); send({ a: 'paper' }); $('#sheet').scrollTop = 0; }
+    else if (act === 'paper') { closeSheet(); goTab('trades', true); goTo(t.dataset.to); send({ a: 'paper' }); }
     else if (act === 'autolivearm') armModal();
     else if (act === 'autoliveconfirm') { const w = $('#al_word').value; closeModal(); busyFor(25000); send({ a: 'autolive', on: true, word: w }); }
     else if (act === 'autolivestop') send({ a: 'autolive', on: false });
@@ -6020,10 +6151,12 @@ function pageScript() {
       if (D.ping && D.pingMs && X.sock && X.sock.readyState === 1 && now - X.ping >= D.pingMs) { X.ping = now; D.ping(o => wsSend(ex, o)); }
     }
   }, 5000);
+  try { const t = sessionStorage.getItem('gr-tab'); if (TABS.indexOf(t) >= 0) st.tab = t; } catch (e) { /* a page that was reloaded opens where it was */ }
+  showTab();
   renderStrat();
   renderExBar();
   renderList();
-  window.__grPage = { st, treemap, renderHeat, renderRisk, renderPort, miniChart, posChips, stopTxt, trade, paperAt, WS };
+  window.__grPage = { st, treemap, renderHeat, renderRisk, renderPort, miniChart, posChips, stopTxt, trade, paperAt, WS, goTab };
   window.__booted = true;
   send({ a: 'ready' });
 }
